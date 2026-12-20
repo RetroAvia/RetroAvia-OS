@@ -1,0 +1,274 @@
+"use client"
+
+import { useQueryClient } from "@tanstack/react-query"
+import { Download, Save, ShieldCheck, Upload } from "lucide-react"
+import { useEffect, useState } from "react"
+import { toast } from "sonner"
+import { z } from "zod"
+
+import { useSessionUser } from "@/components/layout/session-user-context"
+import { GlassCard } from "@/components/shared/glass-card"
+import { InfoTip } from "@/components/shared/info-tip"
+import { LoadingSkeleton } from "@/components/shared/loading-skeleton"
+import { PageHeader } from "@/components/shared/page-header"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { downloadTextFile, toCsv } from "@/lib/csv"
+import { useRosSettings } from "@/lib/data/workspace-queries"
+import { centsToInput, parseEurToCents, todayIso } from "@/lib/format"
+import { createClient } from "@/lib/supabase/client"
+
+const BACKUP_TABLES = [
+  "ros_settings",
+  "ros_suppliers",
+  "ros_materials",
+  "ros_products",
+  "ros_bom_items",
+  "ros_customers",
+  "ros_orders",
+  "ros_order_items",
+  "ros_shipments",
+  "ros_transactions",
+  "ros_hooks",
+  "ros_content_items",
+  "ros_content_metrics",
+  "ros_templates",
+] as const
+
+const BackupFileSchema = z.object({
+  app: z.string().optional(),
+  version: z.number().optional(),
+}).passthrough()
+
+export function SettingsView() {
+  const user = useSessionUser()
+  const queryClient = useQueryClient()
+  const settingsQ = useRosSettings()
+
+  const [cash, setCash] = useState("0,00")
+  const [revGoal, setRevGoal] = useState("1000,00")
+  const [profGoal, setProfGoal] = useState("500,00")
+  const [stockPct, setStockPct] = useState(40)
+  const [growthPct, setGrowthPct] = useState(35)
+  const [personalPct, setPersonalPct] = useState(25)
+  const [annualLimit, setAnnualLimit] = useState("5000,00")
+  const [dac7Count, setDac7Count] = useState(30)
+  const [dac7Amount, setDac7Amount] = useState("2000,00")
+  const [kwhCents, setKwhCents] = useState(28)
+  const [wattage, setWattage] = useState(120)
+  const [filCost, setFilCost] = useState("20,00")
+  const [saving, setSaving] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [restoring, setRestoring] = useState(false)
+
+  useEffect(() => {
+    const s = settingsQ.data
+    if (!s) return
+    setCash(centsToInput(s.initial_cash_cents))
+    setRevGoal(centsToInput(s.monthly_revenue_goal_cents))
+    setProfGoal(centsToInput(s.monthly_profit_goal_cents))
+    setStockPct(s.budget_stock_pct)
+    setGrowthPct(s.budget_growth_pct)
+    setPersonalPct(s.budget_personal_pct)
+    setAnnualLimit(centsToInput(s.annual_occasional_limit_cents))
+    setDac7Count(s.dac7_sales_limit)
+    setDac7Amount(centsToInput(s.dac7_amount_limit_cents))
+    setKwhCents(s.electricity_cost_per_kwh_cents)
+    setWattage(s.printer_wattage)
+    setFilCost(centsToInput(s.filament_cost_per_kg_cents))
+  }, [settingsQ.data])
+
+  const saveSettings = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (stockPct + growthPct + personalPct !== 100) {
+      toast.error("La somma dei 3 salvadanai deve fare esattamente 100%.")
+      return
+    }
+    setSaving(true)
+    try {
+      const supabase = createClient()
+      const { error } = await supabase
+        .from("ros_settings")
+        .update({
+          initial_cash_cents: parseEurToCents(cash),
+          monthly_revenue_goal_cents: parseEurToCents(revGoal),
+          monthly_profit_goal_cents: parseEurToCents(profGoal),
+          budget_stock_pct: stockPct,
+          budget_growth_pct: growthPct,
+          budget_personal_pct: personalPct,
+          annual_occasional_limit_cents: parseEurToCents(annualLimit),
+          dac7_sales_limit: Math.max(1, dac7Count),
+          dac7_amount_limit_cents: parseEurToCents(dac7Amount),
+          electricity_cost_per_kwh_cents: kwhCents,
+          printer_wattage: wattage,
+          filament_cost_per_kg_cents: parseEurToCents(filCost),
+        })
+        .eq("id", 1)
+      if (error) throw new Error(error.message)
+      toast.success("Impostazioni salvate!")
+      void queryClient.invalidateQueries()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Errore salvataggio")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const exportFullJson = async () => {
+    setExporting(true)
+    try {
+      const supabase = createClient()
+      const dump: Record<string, unknown> = { exported_at: new Date().toISOString(), app: "RetroAvia OS", version: 2 }
+      for (const table of BACKUP_TABLES) {
+        const { data } = await supabase.from(table).select("*")
+        dump[table] = data ?? []
+      }
+      downloadTextFile(`retroavia-os-backup-${todayIso()}.json`, JSON.stringify(dump, null, 2), "application/json")
+      toast.success("Copia completa di sicurezza scaricata!")
+    } catch {
+      toast.error("Errore durante il salvataggio del backup")
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ""
+    if (!file) return
+    setRestoring(true)
+    try {
+      const text = await file.text()
+      const raw = JSON.parse(text) as unknown
+      const checked = BackupFileSchema.safeParse(raw)
+      if (!checked.success) throw new Error("File backup non valido.")
+      const dump = checked.data as Record<string, unknown>
+      const supabase = createClient()
+
+      let restoredRows = 0
+      for (const table of BACKUP_TABLES) {
+        const rows = dump[table]
+        if (!Array.isArray(rows) || rows.length === 0) continue
+        const { error } = await supabase.from(table).upsert(rows as never)
+        if (error) throw new Error(`Errore su ${table}: ${error.message}`)
+        restoredRows += rows.length
+      }
+      toast.success(`Ripristino completato (${restoredRows} righe unite in sicurezza)!`)
+      void queryClient.invalidateQueries()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Errore ripristino backup")
+    } finally {
+      setRestoring(false)
+    }
+  }
+
+  const exportOrdersCsv = async () => {
+    const supabase = createClient()
+    const { data } = await supabase.from("ros_orders").select("*").is("deleted_at", null)
+    const rows = (data ?? []).map((o) => [o.order_code, o.channel, o.status, (o.subtotal_cents / 100).toFixed(2), (o.net_profit_cents / 100).toFixed(2), o.created_at])
+    downloadTextFile(`retroavia-ordini-${todayIso()}.csv`, toCsv(["Codice", "Canale", "Stato", "Prezzo EUR", "Netto EUR", "Creato"], rows), "text/csv;charset=utf-8")
+    toast.success("Tabella CSV ordini scaricata")
+  }
+
+  const exportMaterialsCsv = async () => {
+    const supabase = createClient()
+    const { data } = await supabase.from("ros_materials").select("*").is("deleted_at", null)
+    const rows = (data ?? []).map((m) => [m.sku, m.name, m.category, m.stock_qty, m.min_stock_qty, m.unit, (m.unit_cost_cents / 100).toFixed(2), m.last_purchase_url])
+    downloadTextFile(`retroavia-magazzino-${todayIso()}.csv`, toCsv(["Codice", "Nome", "Tipo", "Stock", "Min", "Unità", "Costo EUR", "Link"], rows), "text/csv;charset=utf-8")
+    toast.success("Tabella CSV magazzino scaricata")
+  }
+
+  if (settingsQ.isLoading) return <LoadingSkeleton rows={4} />
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="Sistema, Regole & Copia di Sicurezza"
+        title="Impostazioni & Backup"
+        description="Regola obiettivi mensili, soglie Zero P.IVA / DAC7, costi Bambu Lab A1 e scarica o ripristina una copia completa dei tuoi dati."
+      />
+
+      <form onSubmit={saveSettings} className="space-y-4">
+        <div className="grid gap-4 lg:grid-cols-2">
+          <GlassCard className="space-y-4">
+            <h2 className="flex items-center gap-2 font-display text-base font-semibold">
+              Soldi & 3 Salvadanai <InfoTip term="salvadanai" />
+            </h2>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1"><Label>Soldi partenza €</Label><Input value={cash} onChange={(e) => setCash(e.target.value)} /></div>
+              <div className="space-y-1"><Label>Obiettivo entrate €</Label><Input value={revGoal} onChange={(e) => setRevGoal(e.target.value)} /></div>
+              <div className="space-y-1"><Label>Obiettivo netto €</Label><Input value={profGoal} onChange={(e) => setProfGoal(e.target.value)} /></div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1"><Label>Riordino pezzi %</Label><Input type="number" value={stockPct} onChange={(e) => setStockPct(Number(e.target.value))} /></div>
+              <div className="space-y-1"><Label>Nuove idee %</Label><Input type="number" value={growthPct} onChange={(e) => setGrowthPct(Number(e.target.value))} /></div>
+              <div className="space-y-1"><Label>Tuo guadagno %</Label><Input type="number" value={personalPct} onChange={(e) => setPersonalPct(Number(e.target.value))} /></div>
+            </div>
+          </GlassCard>
+
+          <GlassCard className="space-y-4">
+            <h2 className="flex items-center gap-2 font-display text-base font-semibold">
+              Soglie Zero P.IVA & DAC7 <InfoTip term="dac7" />
+            </h2>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1"><Label>Soglia anno €</Label><Input value={annualLimit} onChange={(e) => setAnnualLimit(e.target.value)} /></div>
+              <div className="space-y-1"><Label>Max cessioni DAC7</Label><Input type="number" value={dac7Count} onChange={(e) => setDac7Count(Number(e.target.value))} /></div>
+              <div className="space-y-1"><Label>Max euro DAC7 €</Label><Input value={dac7Amount} onChange={(e) => setDac7Amount(e.target.value)} /></div>
+            </div>
+            <h3 className="flex items-center gap-2 pt-2 font-display text-sm font-semibold">
+              Stampa 3D (Bambu Lab A1) <InfoTip term="stampa_3d" />
+            </h3>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1"><Label>Corrente (cent/kWh)</Label><Input type="number" value={kwhCents} onChange={(e) => setKwhCents(Number(e.target.value))} /></div>
+              <div className="space-y-1"><Label>Consumo (W)</Label><Input type="number" value={wattage} onChange={(e) => setWattage(Number(e.target.value))} /></div>
+              <div className="space-y-1"><Label>Filamento (€/kg)</Label><Input value={filCost} onChange={(e) => setFilCost(e.target.value)} /></div>
+            </div>
+          </GlassCard>
+        </div>
+
+        <Button type="submit" variant="brand" disabled={saving}>
+          <Save className="size-4" /> {saving ? "Salvataggio..." : "Salva tutte le impostazioni"}
+        </Button>
+      </form>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <GlassCard className="space-y-3">
+          <h2 className="font-display text-base font-semibold">Backup & Ripristino Dati</h2>
+          <p className="text-xs text-muted-foreground">
+            Scarica una copia di sicurezza completa (JSON) o fogli Excel/CSV. Puoi anche ricaricare un vecchio backup JSON senza perdere i dati più recenti.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="brand" size="sm" onClick={exportFullJson} disabled={exporting}>
+              <Download className="size-3.5" /> Scarica Backup JSON
+            </Button>
+            <Button asChild variant="outline" size="sm" disabled={restoring}>
+              <label className="cursor-pointer">
+                <Upload className="size-3.5" /> {restoring ? "Ripristino..." : "Ripristina da JSON"}
+                <input type="file" accept="application/json,.json" className="hidden" onChange={handleRestoreFile} />
+              </label>
+            </Button>
+            <Button variant="secondary" size="sm" onClick={exportOrdersCsv}>CSV Ordini</Button>
+            <Button variant="secondary" size="sm" onClick={exportMaterialsCsv}>CSV Magazzino</Button>
+          </div>
+        </GlassCard>
+
+        <GlassCard className="space-y-3">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="size-4 text-emerald" />
+            <h2 className="font-display text-base font-semibold">Sicurezza Account</h2>
+          </div>
+          <div className="space-y-1 text-xs text-muted-foreground">
+            <p>Accesso attivo come: <strong className="text-foreground">{user.email}</strong></p>
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              <Badge variant="emerald">Solo proprietario (RLS attiva)</Badge>
+              <Badge variant="gold">Cestino & Annulla attivi</Badge>
+              <Badge variant="cyan">Protezione CSP attiva</Badge>
+            </div>
+          </div>
+        </GlassCard>
+      </div>
+    </div>
+  )
+}

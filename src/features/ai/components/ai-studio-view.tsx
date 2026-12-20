@@ -1,0 +1,469 @@
+"use client"
+
+import { useQueryClient } from "@tanstack/react-query"
+import { ArrowDownToLine, Bot, CheckCircle2, Copy, Sparkles, Wand2 } from "lucide-react"
+import { useMemo, useState } from "react"
+import { toast } from "sonner"
+import { z } from "zod"
+
+import { GlassCard } from "@/components/shared/glass-card"
+import { InfoTip } from "@/components/shared/info-tip"
+import { LoadingSkeleton } from "@/components/shared/loading-skeleton"
+import { PageHeader } from "@/components/shared/page-header"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { NativeSelect } from "@/components/ui/native-select"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Textarea } from "@/components/ui/textarea"
+import {
+  buildGeminiProPrompt,
+  PROMPT_TEMPLATES,
+  type PromptTemplateId,
+} from "@/features/ai/engine/prompt-builder"
+import { extractJsonFromText } from "@/features/ai/lib/extract-json"
+import { computeFinanceSummary } from "@/features/finance/engine/finance"
+import { logActivity } from "@/features/safety/api/safety-api"
+import { computeViralScore } from "@/features/viral/engine/viral-score"
+import {
+  useRosBomItems,
+  useRosContentItems,
+  useRosContentMetrics,
+  useRosMaterials,
+  useRosOrders,
+  useRosProducts,
+  useRosSettings,
+  useRosTransactions,
+  useSitePulse,
+} from "@/lib/data/workspace-queries"
+import { createClient } from "@/lib/supabase/client"
+import type { SocialPlatform } from "@/types/domain"
+
+const ContentImportSchema = z.object({
+  kind: z.literal("content_items"),
+  items: z.array(
+    z.object({
+      title: z.string().min(1),
+      theme: z.string().optional().default(""),
+      format: z.enum(["reel_hero", "reel_flash", "carousel", "short", "pin"]).default("reel_hero"),
+      platforms: z.array(z.enum(["instagram", "tiktok", "youtube", "pinterest"])).optional().default(["instagram"]),
+      scheduled_for: z.string().optional().nullable(),
+      script_json: z
+        .object({
+          hook_0_3s: z.string().optional().default(""),
+          body: z.string().optional().default(""),
+          shots: z.string().optional().default(""),
+          cta: z.string().optional().default(""),
+        })
+        .optional()
+        .default({ hook_0_3s: "", body: "", shots: "", cta: "" }),
+      caption: z.string().optional().default(""),
+      hashtags: z.string().optional().default(""),
+    }),
+  ),
+})
+
+const MetricsImportSchema = z.object({
+  kind: z.literal("content_metrics"),
+  items: z.array(
+    z.object({
+      content_title: z.string().min(1),
+      platform: z.enum(["instagram", "tiktok", "youtube", "pinterest"]).default("instagram"),
+      snapshot_label: z.string().optional().default("48h"),
+      views: z.number().min(0).default(0),
+      avg_watch_sec: z.number().min(0).default(0),
+      duration_sec: z.number().positive().default(30),
+      hook_3s_pct: z.number().min(0).max(100).default(0),
+      likes: z.number().min(0).default(0),
+      comments: z.number().min(0).default(0),
+      saves: z.number().min(0).default(0),
+      shares: z.number().min(0).default(0),
+      dm_received: z.number().min(0).default(0),
+      orders_generated: z.number().min(0).default(0),
+      what_worked: z.string().optional().default(""),
+      what_to_improve: z.string().optional().default(""),
+    }),
+  ),
+})
+
+const MaterialsImportSchema = z.object({
+  kind: z.literal("materials_batch"),
+  items: z.array(
+    z.object({
+      name: z.string().min(1),
+      sku: z.string().optional().default(""),
+      category: z.enum(["watch_base", "shell", "filament", "packaging", "component", "electronic", "other"]).default("component"),
+      unit: z.enum(["pz", "g", "ml", "cm", "set"]).default("pz"),
+      stock_qty: z.number().default(0),
+      min_stock_qty: z.number().default(2),
+      unit_cost_cents: z.number().min(0).default(0),
+      last_purchase_url: z.string().optional().default(""),
+    }),
+  ),
+})
+
+const AnyBridgeSchema = z.discriminatedUnion("kind", [ContentImportSchema, MetricsImportSchema, MaterialsImportSchema])
+
+export function AiStudioView() {
+  const queryClient = useQueryClient()
+  const settingsQ = useRosSettings()
+  const productsQ = useRosProducts()
+  const materialsQ = useRosMaterials()
+  const bomQ = useRosBomItems()
+  const ordersQ = useRosOrders()
+  const contentQ = useRosContentItems()
+  const metricsQ = useRosContentMetrics()
+  const txQ = useRosTransactions()
+  const pulseQ = useSitePulse(30)
+
+  const [selectedTemplate, setSelectedTemplate] = useState<PromptTemplateId>("weekly_viral_plan")
+  const [includeFinance, setIncludeFinance] = useState(true)
+  const [includeInventory, setIncludeInventory] = useState(true)
+  const [includeViral, setIncludeViral] = useState(true)
+  const [includeSite, setIncludeSite] = useState(true)
+  const [customNote, setCustomNote] = useState("")
+  const [focusContentId, setFocusContentId] = useState("")
+
+  // Tab Import JSON
+  const [rawJson, setRawJson] = useState("")
+  const [importing, setImporting] = useState(false)
+
+  // Tab Gemini Free
+  const [freeAction, setFreeAction] = useState<"rewrite-hooks" | "generate-caption" | "analyze-video">("rewrite-hooks")
+  const [freeTopic, setFreeTopic] = useState("")
+  const [freeContext, setFreeContext] = useState("")
+  const [freePlatform, setFreePlatform] = useState<SocialPlatform>("instagram")
+  const [freeOutput, setFreeOutput] = useState("")
+  const [freeBusy, setFreeBusy] = useState(false)
+
+  const settings = settingsQ.data ?? null
+  const products = productsQ.data ?? []
+  const materials = materialsQ.data ?? []
+  const bomItems = bomQ.data ?? []
+  const orders = ordersQ.data ?? []
+  const contentItems = contentQ.data ?? []
+  const contentMetrics = metricsQ.data ?? []
+  const transactions = txQ.data ?? []
+  const sitePulse = pulseQ.data ?? null
+
+  const finance = useMemo(
+    () =>
+      computeFinanceSummary(
+        transactions,
+        orders,
+        settings ?? {
+          initial_cash_cents: 0,
+          monthly_revenue_goal_cents: 100000,
+          monthly_profit_goal_cents: 50000,
+          budget_stock_pct: 40,
+          budget_growth_pct: 35,
+          budget_personal_pct: 25,
+        },
+      ),
+    [transactions, orders, settings],
+  )
+
+  const generatedPrompt = useMemo(
+    () =>
+      buildGeminiProPrompt(
+        selectedTemplate,
+        {
+          settings,
+          products,
+          materials,
+          bomItems,
+          orders,
+          contentItems,
+          contentMetrics,
+          sitePulse,
+          monthIncomeCents: finance.monthIncomeCents,
+          monthExpenseCents: finance.monthExpenseCents,
+          currentCashCents: finance.currentCashCents,
+        },
+        { includeFinance, includeInventory, includeViral, includeSite, customNote, focusContentId: focusContentId || undefined },
+      ),
+    [selectedTemplate, settings, products, materials, bomItems, orders, contentItems, contentMetrics, sitePulse, finance, includeFinance, includeInventory, includeViral, includeSite, customNote, focusContentId],
+  )
+
+  const parsedPreview = useMemo(() => {
+    if (!rawJson.trim()) return null
+    const extracted = extractJsonFromText(rawJson)
+    if (!extracted.ok) return { ok: false as const, error: extracted.error }
+    const validated = AnyBridgeSchema.safeParse(extracted.data)
+    if (!validated.success) {
+      return { ok: false as const, error: `Schema non valido: ${validated.error.issues[0]?.message ?? "controlla i campi"}` }
+    }
+    return { ok: true as const, data: validated.data }
+  }, [rawJson])
+
+  const copyPrompt = async () => {
+    await navigator.clipboard.writeText(generatedPrompt)
+    toast.success("Smart Prompt copiato! Incollalo su Gemini Pro.")
+  }
+
+  const executeImport = async () => {
+    if (!parsedPreview?.ok) return
+    setImporting(true)
+    try {
+      const supabase = createClient()
+      const payload = parsedPreview.data
+      if (payload.kind === "content_items") {
+        const { error } = await supabase.from("ros_content_items").insert(
+          payload.items.map((item) => ({
+            title: item.title,
+            theme: item.theme,
+            format: item.format,
+            platforms: item.platforms,
+            status: "scripted" as const,
+            scheduled_for: item.scheduled_for || null,
+            script_json: item.script_json,
+            caption: item.caption,
+            hashtags: item.hashtags,
+          })),
+        )
+        if (error) throw new Error(error.message)
+        await logActivity({ entityType: "ros_content_items", entityId: "00000000-0000-0000-0000-000000000000", action: "import", summary: `Importati ${payload.items.length} script da Gemini Pro` })
+        toast.success(`Importati ${payload.items.length} contenuti nel Viral Lab!`)
+      } else if (payload.kind === "content_metrics") {
+        let imported = 0
+        for (const m of payload.items) {
+          let target = contentItems.find((c) => c.title.toLowerCase().includes(m.content_title.toLowerCase()))
+          if (!target) {
+            const { data: created } = await supabase
+              .from("ros_content_items")
+              .insert({ title: m.content_title, status: "published", published_at: new Date().toISOString() })
+              .select("*")
+              .single()
+            if (created) target = created
+          }
+          if (!target) continue
+          const score = computeViralScore(m)
+          await supabase.from("ros_content_metrics").insert({
+            content_id: target.id,
+            platform: m.platform,
+            snapshot_label: m.snapshot_label,
+            views: m.views,
+            avg_watch_sec: m.avg_watch_sec,
+            duration_sec: m.duration_sec,
+            hook_3s_pct: m.hook_3s_pct,
+            likes: m.likes,
+            comments: m.comments,
+            saves: m.saves,
+            shares: m.shares,
+            dm_received: m.dm_received,
+            orders_generated: m.orders_generated,
+            viral_score: score,
+            what_worked: m.what_worked,
+            what_to_improve: m.what_to_improve,
+          })
+          imported++
+        }
+        toast.success(`Importate ${imported} metriche Insights!`)
+      } else if (payload.kind === "materials_batch") {
+        const { error } = await supabase.from("ros_materials").insert(payload.items)
+        if (error) throw new Error(error.message)
+        toast.success(`Importati ${payload.items.length} materiali in magazzino!`)
+      }
+      setRawJson("")
+      void queryClient.invalidateQueries()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Errore import")
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  const runFreeAi = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setFreeBusy(true)
+    setFreeOutput("")
+    try {
+      const res = await fetch(`/api/ai/${freeAction}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ topic: freeTopic, context: freeContext, platform: freePlatform }),
+      })
+      const json = (await res.json()) as { text?: string; message?: string; error?: string }
+      setFreeOutput(json.text || json.message || json.error || "Nessuna risposta.")
+    } catch {
+      setFreeOutput("Errore di rete nella chiamata Gemini API.")
+    } finally {
+      setFreeBusy(false)
+    }
+  }
+
+  if (settingsQ.isLoading) return <LoadingSkeleton rows={5} />
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="Gratis con il tuo abbonamento Gemini Pro"
+        title="Aiuto IA (Gemini)"
+        description="Clicca 'Copia' per mandare a Gemini Pro un riassunto già pronto dei tuoi dati reali. Puoi poi reimportare qui idee e numeri con 1 clic."
+        actions={<span className="inline-flex items-center gap-1 text-xs text-muted-foreground">Come funziona il ponte <InfoTip term="bridge_gemini" /></span>}
+      />
+
+      <Tabs defaultValue="prompts">
+        <TabsList>
+          <TabsTrigger value="prompts">
+            <Copy className="size-3.5" /> Prompt Gemini Pro (8)
+          </TabsTrigger>
+          <TabsTrigger value="import">
+            <ArrowDownToLine className="size-3.5" /> Importa JSON da Gemini Pro
+          </TabsTrigger>
+          <TabsTrigger value="free-api">
+            <Bot className="size-3.5" /> Assistente Gemini Free API
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="prompts" className="grid gap-4 lg:grid-cols-12">
+          <div className="space-y-2 lg:col-span-5">
+            {PROMPT_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => setSelectedTemplate(tpl.id)}
+                className={`glass-card flex w-full cursor-pointer flex-col gap-1 rounded-xl p-3.5 text-left transition-all ${
+                  selectedTemplate === tpl.id ? "border-gold/55 bg-gold/10" : "hover:border-gold/25"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold">{tpl.title}</span>
+                  <Badge variant={tpl.producesJson ? "cyan" : "gold"}>{tpl.badge}</Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">{tpl.description}</p>
+              </button>
+            ))}
+          </div>
+
+          <GlassCard className="space-y-4 lg:col-span-7">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Sparkles className="size-4 text-gold" /> Snapshot Live + Regole Brand inclusi
+              </div>
+              <Button variant="brand" size="sm" onClick={copyPrompt}>
+                <Copy className="size-3.5" /> Copia Prompt 1-Clic
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap gap-3 text-xs">
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={includeFinance} onChange={(e) => setIncludeFinance(e.target.checked)} className="accent-[#f2bc52]" /> Finanze</label>
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={includeInventory} onChange={(e) => setIncludeInventory(e.target.checked)} className="accent-[#f2bc52]" /> Magazzino & BOM</label>
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={includeViral} onChange={(e) => setIncludeViral(e.target.checked)} className="accent-[#f2bc52]" /> Viral Lab</label>
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={includeSite} onChange={(e) => setIncludeSite(e.target.checked)} className="accent-[#f2bc52]" /> Sito Pubblico</label>
+            </div>
+
+            {selectedTemplate === "video_autopsy" && contentItems.length > 0 && (
+              <div className="space-y-1">
+                <Label>Focus su un video specifico (opzionale)</Label>
+                <NativeSelect value={focusContentId} onChange={(e) => setFocusContentId(e.target.value)}>
+                  <option value="">Analisi generale di tutti i video</option>
+                  {contentItems.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
+                </NativeSelect>
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <Label>Nota o contesto extra (es. tema su cui vuoi spingere)</Label>
+              <Input value={customNote} onChange={(e) => setCustomNote(e.target.value)} placeholder="Es. Questa settimana voglio spingere Casio Gengar e custodie 3D..." />
+            </div>
+
+            <Textarea
+              readOnly
+              value={generatedPrompt}
+              className="min-h-[340px] font-mono text-[11px] leading-relaxed"
+            />
+          </GlassCard>
+        </TabsContent>
+
+        <TabsContent value="import" className="space-y-4">
+          <GlassCard className="space-y-4">
+            <div>
+              <h2 className="font-display text-lg font-semibold">Bridge Inverso: incolla la risposta JSON di Gemini Pro</h2>
+              <p className="text-xs text-muted-foreground">
+                Supporta automaticamente: <code>content_items</code> (script/calendario Viral Lab), <code>content_metrics</code> (Insights IG/TikTok con calcolo Viral Score) e <code>materials_batch</code> (forniture magazzino).
+              </p>
+            </div>
+
+            <Textarea
+              rows={10}
+              value={rawJson}
+              onChange={(e) => setRawJson(e.target.value)}
+              placeholder='Incolla qui l&apos;intera risposta di Gemini Pro (anche con testo intorno o ```json ... ```)...'
+              className="font-mono text-xs"
+            />
+
+            {parsedPreview && !parsedPreview.ok && (
+              <p className="rounded-xl border border-crimson/35 bg-crimson/10 p-3 text-xs text-crimson">{parsedPreview.error}</p>
+            )}
+
+            {parsedPreview?.ok && (
+              <div className="surface-inset flex flex-wrap items-center justify-between gap-3 rounded-xl p-4">
+                <div className="flex items-center gap-2 text-sm">
+                  <CheckCircle2 className="size-4 text-emerald" />
+                  <span>
+                    Validato: <strong>{parsedPreview.data.kind}</strong> ({parsedPreview.data.items.length} elementi pronti)
+                  </span>
+                </div>
+                <Button variant="brand" onClick={executeImport} disabled={importing}>
+                  <ArrowDownToLine className="size-4" />
+                  {importing ? "Importazione..." : "Importa in RetroAvia OS"}
+                </Button>
+              </div>
+            )}
+          </GlassCard>
+        </TabsContent>
+
+        <TabsContent value="free-api">
+          <GlassCard className="space-y-4">
+            <div>
+              <h2 className="font-display text-lg font-semibold">Assistente Rapido Interno (Gemini Free API)</h2>
+              <p className="text-xs text-muted-foreground">
+                Funziona direttamente dentro l&apos;app se hai impostato <code>GEMINI_API_KEY</code> (Google AI Studio gratuito) in <code>.env.local</code> o nelle variabili Vercel.
+              </p>
+            </div>
+            <form onSubmit={runFreeAi} className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label>Azione</Label>
+                  <NativeSelect value={freeAction} onChange={(e) => setFreeAction(e.target.value as typeof freeAction)}>
+                    <option value="rewrite-hooks">Genera 5 Hook 0–3s</option>
+                    <option value="generate-caption">Scrivi Caption + Hashtag (Brand Guard)</option>
+                    <option value="analyze-video">Analizza metriche video</option>
+                  </NativeSelect>
+                </div>
+                <div className="space-y-1">
+                  <Label>Piattaforma</Label>
+                  <NativeSelect value={freePlatform} onChange={(e) => setFreePlatform(e.target.value as SocialPlatform)}>
+                    <option value="instagram">Instagram</option>
+                    <option value="tiktok">TikTok</option>
+                    <option value="youtube">YouTube Shorts</option>
+                    <option value="pinterest">Pinterest</option>
+                  </NativeSelect>
+                </div>
+              </div>
+              <div className="space-y-1"><Label>Tema / Video</Label><Input value={freeTopic} onChange={(e) => setFreeTopic(e.target.value)} placeholder="Es. Casio F-91W Gengar + Kit 4 Accessori" /></div>
+              <div className="space-y-1"><Label>Dettagli / Metriche</Label><Textarea rows={3} value={freeContext} onChange={(e) => setFreeContext(e.target.value)} placeholder="Dettagli del pezzo o numeri degli Insights..." /></div>
+              <Button type="submit" variant="brand" disabled={freeBusy}>
+                <Wand2 className="size-4" /> {freeBusy ? "Generazione..." : "Genera"}
+              </Button>
+            </form>
+
+            {freeOutput && (
+              <div className="surface-inset space-y-2 rounded-xl p-4">
+                <div className="flex justify-between">
+                  <span className="font-mono text-[11px] uppercase text-gold">Risultato</span>
+                  <Button variant="ghost" size="sm" onClick={() => { void navigator.clipboard.writeText(freeOutput); toast.success("Copiato") }}>
+                    <Copy className="size-3.5" /> Copia
+                  </Button>
+                </div>
+                <p className="whitespace-pre-wrap text-sm leading-relaxed">{freeOutput}</p>
+              </div>
+            )}
+          </GlassCard>
+        </TabsContent>
+      </Tabs>
+    </div>
+  )
+}

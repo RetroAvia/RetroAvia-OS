@@ -1,0 +1,10 @@
+# RetroAvia OS — Workspace Rules
+
+> **Cos'è questo file**: Web app privata e gratuita (`C:\Progetti\RetroAvia-OS`) che funge da Capo Supremo operativo per RetroAvia — dashboard action-first, Viral Video Lab, Bridge bidirezionale Gemini Pro, Ordini Kanban con BOM automatico, Spedizioni, Magazzino, Finanze Profit First, Site Pulse live su `retroavia_*`, Cestino Soft Delete & Undo.
+
+- **Stack**: Next.js 16 (App Router) · React 19 · TypeScript strict (zero `any`) · Tailwind CSS v4 · Radix UI · TanStack Query v5 · Zustand · Zod v4 · Recharts · Supabase Postgres (`ros_*` su `jmtqixgtuavpjwkurakt`) · `@google/genai` (server-side) · Biome · Vitest.
+- **UI & Brand Rules**: Dark-first Obsidian (`#080606`), Surface (`#181311`), Crimson (`#d92d34`), Warm Gold (`#f2bc52`), Cream (`#fcf7f0`), Cyan (`#22d3ee`). **Zero emoji unicode nella UI** (solo icone `lucide-react`/SVG). Brand Guard attivo sui generatori di testi pubblici (no background aerospaziale/CAD, no linguaggio storefront sul sito pubblico, avviso Anti-QR TikTok `@retroavia8`).
+- **Comandi Verifica**: `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`.
+- **Windows Git Push**: `git -c http.sslBackend=openssl push origin main`.
+- **Architettura**: seguire rigorosamente `docs/ARCHITECTURE.md` (100% feature-based, funzioni pure testate in `*/engine/*`, Soft Delete + `ros_activity_log` per ogni operazione distruttiva).
+- **No-Limits Mindset**: mantenere sempre codice snello, modulare, zero mock/TODO, evolvere motori decisionali e Smart Prompt Gemini Pro man mano che crescono i dati reali.

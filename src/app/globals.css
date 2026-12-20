@@ -1,0 +1,290 @@
+/* =============================================================================
+   RETROAVIA OS — Design System
+   Tailwind CSS v4 (CSS-first) + token compatibili shadcn/ui.
+   Palette ufficiale RetroAvia:
+     Obsidian (#080606) · Surface (#181311 / #241d18)
+     Crimson (#d92d34)  · Warm Gold (#f2bc52) · Cream (#fcf7f0)
+     Cyan telemetria (#22d3ee)
+   ============================================================================= */
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* ---------- Tema chiaro (secondario) ---------- */
+:root {
+  --radius: 0.875rem;
+
+  --background: #f7f3ed;
+  --foreground: #1a1412;
+  --card: #ffffff;
+  --card-foreground: #1a1412;
+  --popover: #ffffff;
+  --popover-foreground: #1a1412;
+  --primary: #b91c22;
+  --primary-foreground: #fcf7f0;
+  --secondary: #efe8de;
+  --secondary-foreground: #29201b;
+  --muted: #efe8de;
+  --muted-foreground: #6b5c50;
+  --accent: #f4e6c9;
+  --accent-foreground: #241b14;
+  --destructive: #c41e25;
+  --border: rgba(26, 20, 18, 0.11);
+  --input: rgba(26, 20, 18, 0.14);
+  --ring: #c48e22;
+
+  --ra-gold: #b87f12;
+  --ra-crimson: #c41e25;
+  --ra-cyan: #0891b2;
+  --ra-emerald: #059669;
+  --ra-warn: #d97706;
+  --ra-cream: #1a1412;
+  --ra-muted: #6b5c50;
+
+  --chart-1: #d92d34;
+  --chart-2: #d99b1e;
+  --chart-3: #0891b2;
+  --chart-4: #059669;
+  --chart-5: #8b5cf6;
+
+  --sidebar: #fcfaf7;
+  --sidebar-foreground: #29201b;
+  --sidebar-primary: var(--ra-crimson);
+  --sidebar-primary-foreground: #fcf7f0;
+  --sidebar-accent: #f3ecdf;
+  --sidebar-accent-foreground: #1a1412;
+  --sidebar-border: rgba(26, 20, 18, 0.08);
+  --sidebar-ring: var(--ring);
+
+  --surface-inset: #f2ece3;
+  --shadow-card: 0 1px 2px rgba(26, 20, 18, 0.05), 0 14px 30px -18px rgba(26, 20, 18, 0.16);
+  --shadow-raised: 0 4px 12px rgba(26, 20, 18, 0.08), 0 24px 48px -22px rgba(26, 20, 18, 0.24);
+  --chart-grid: rgba(26, 20, 18, 0.08);
+  --chart-axis: #6b5c50;
+}
+
+/* ---------- Tema scuro Obsidian (default RetroAvia) ---------- */
+.dark {
+  --background: #080606;
+  --foreground: #fcf7f0;
+  --card: #181311;
+  --card-foreground: #fcf7f0;
+  --popover: #1c1613;
+  --popover-foreground: #fcf7f0;
+  --primary: #f2bc52;
+  --primary-foreground: #16100a;
+  --secondary: #241d18;
+  --secondary-foreground: #fcf7f0;
+  --muted: #211a16;
+  --muted-foreground: #d2c4b4;
+  --accent: #2c221b;
+  --accent-foreground: #fcf7f0;
+  --destructive: #d92d34;
+  --border: rgba(252, 247, 240, 0.09);
+  --input: rgba(252, 247, 240, 0.12);
+  --ring: rgba(242, 188, 82, 0.65);
+
+  --ra-gold: #f2bc52;
+  --ra-crimson: #d92d34;
+  --ra-cyan: #22d3ee;
+  --ra-emerald: #34d399;
+  --ra-warn: #fbbf24;
+  --ra-cream: #fcf7f0;
+  --ra-muted: #d2c4b4;
+
+  --chart-1: #d92d34;
+  --chart-2: #f2bc52;
+  --chart-3: #22d3ee;
+  --chart-4: #34d399;
+  --chart-5: #a78bfa;
+
+  --sidebar: #110d0b;
+  --sidebar-foreground: #f4ebe0;
+  --sidebar-primary: #f2bc52;
+  --sidebar-primary-foreground: #16100a;
+  --sidebar-accent: #241d18;
+  --sidebar-accent-foreground: #fcf7f0;
+  --sidebar-border: rgba(252, 247, 240, 0.07);
+  --sidebar-ring: rgba(242, 188, 82, 0.5);
+
+  --surface-inset: rgba(36, 29, 24, 0.72);
+  --shadow-card: inset 0 1px 0 0 rgba(252, 247, 240, 0.05), 0 2px 4px rgba(0, 0, 0, 0.45), 0 18px 44px -22px rgba(0, 0, 0, 0.9);
+  --shadow-raised: inset 0 1px 0 0 rgba(242, 188, 82, 0.12), 0 4px 12px rgba(0, 0, 0, 0.55), 0 28px 64px -24px rgba(0, 0, 0, 0.95);
+  --chart-grid: rgba(252, 247, 240, 0.07);
+  --chart-axis: #b8a898;
+}
+
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-space-grotesk), var(--font-inter), ui-sans-serif, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, monospace;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 10px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-gold: var(--ra-gold);
+  --color-crimson: var(--ra-crimson);
+  --color-cyan: var(--ra-cyan);
+  --color-emerald: var(--ra-emerald);
+  --color-warn: var(--ra-warn);
+
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  html {
+    background-color: var(--background);
+    color: var(--foreground);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+}
+
+/* ---------- Ambient Obsidian Backdrop ---------- */
+.ra-backdrop {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(60rem 36rem at 12% -6%, rgba(217, 45, 52, 0.14), transparent 62%),
+    radial-gradient(50rem 34rem at 88% 4%, rgba(242, 188, 82, 0.11), transparent 60%),
+    radial-gradient(40rem 28rem at 52% 108%, rgba(34, 211, 238, 0.06), transparent 65%);
+}
+:root:not(.dark) .ra-backdrop {
+  background:
+    radial-gradient(55rem 30rem at 10% -8%, rgba(217, 45, 52, 0.07), transparent 60%),
+    radial-gradient(48rem 28rem at 92% 0%, rgba(242, 188, 82, 0.1), transparent 58%);
+}
+
+/* ---------- Superfici & Brand Gradient ---------- */
+.glass-card {
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+}
+
+.glass-strong {
+  background: color-mix(in srgb, var(--sidebar) 94%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--sidebar-border);
+  box-shadow: var(--shadow-card);
+}
+
+.surface-inset {
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+}
+
+.brand-gradient {
+  background: linear-gradient(90deg, #d92d34, #f2bc52);
+}
+
+.brand-gradient-text {
+  background: linear-gradient(90deg, #d92d34 0%, #f2bc52 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Animazioni sobrie ---------- */
+@keyframes ra-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: ra-fade-up 0.28s ease-out both;
+}
+
+.hover-lift {
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+.hover-lift:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--ra-gold) 36%, var(--border));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-up {
+    animation: none;
+  }
+  .hover-lift,
+  .hover-lift:hover {
+    transition: none;
+    transform: none;
+  }
+}
+
+/* ---------- Scrollbar sottile ---------- */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 30%, transparent);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--ra-gold) 45%, transparent);
+}
