@@ -1,9 +1,9 @@
 "use client"
 
 import { useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, ArrowRight, CheckCircle2, FileSpreadsheet, PackagePlus, Rocket, Sparkles, Upload } from "lucide-react"
+import { ArrowLeft, ArrowRight, Check, CheckCircle2, FileSpreadsheet, PackagePlus, Plus, Rocket, Sparkles, Trash2, Upload } from "lucide-react"
 import { useRouter } from "next/navigation"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
 import { GlassCard } from "@/components/shared/glass-card"
@@ -58,6 +58,7 @@ export function OnboardingView() {
 
   const [step, setStep] = useState(1)
   const [busy, setBusy] = useState(false)
+  const hydratedRowsRef = useRef(false)
 
   // Step 1
   const [cash, setCash] = useState("0,00")
@@ -86,6 +87,26 @@ export function OnboardingView() {
       setPersonalPct(settingsQuery.data.budget_personal_pct)
     }
   }, [settingsQuery.data])
+
+  // Idrata la griglia Step 3 dai materiali reali nel DB per evitare di azzerare le scorte esistenti
+  useEffect(() => {
+    if (hydratedRowsRef.current || !materialsQuery.data) return
+    hydratedRowsRef.current = true
+    const dbMats = materialsQuery.data
+    if (dbMats.length === 0) return
+
+    const existingRows: StockDraftRow[] = dbMats.map((m) => ({
+      sku: m.sku,
+      name: m.name,
+      category: m.category as MaterialCategory,
+      unit: m.unit as MaterialUnit,
+      stock_qty: String(m.stock_qty),
+      min_stock_qty: String(m.min_stock_qty),
+      unit_cost: centsToInput(m.unit_cost_cents),
+      url: m.last_purchase_url ?? "",
+    }))
+    setRows(existingRows)
+  }, [materialsQuery.data])
 
   const saveStep1 = async () => {
     const sum = stockPct + growthPct + personalPct
@@ -187,6 +208,7 @@ export function OnboardingView() {
         summary: `Importati preset RetroAvia (${createdProducts} nuovi prodotti + BOM collegati)`,
       })
       toast.success(`Catalogo RetroAvia pronto (${createdProducts} nuovi prodotti aggiunti con BOM)!`)
+      hydratedRowsRef.current = false
       void queryClient.invalidateQueries()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore import preset")
@@ -226,6 +248,22 @@ export function OnboardingView() {
     toast.success(`Aggiunte ${nextRows.length} righe in tabella: controllale e salva!`)
   }
 
+  const addEmptyRow = () => {
+    setRows((prev) => [
+      ...prev,
+      {
+        sku: "",
+        name: "",
+        category: "component",
+        unit: "pz",
+        stock_qty: "0",
+        min_stock_qty: "2",
+        unit_cost: "0,00",
+        url: "",
+      },
+    ])
+  }
+
   const saveStockGrid = async () => {
     setBusy(true)
     try {
@@ -237,23 +275,25 @@ export function OnboardingView() {
       let upserted = 0
       for (const r of rows) {
         if (!r.name.trim()) continue
-        const qty = Number.parseFloat(r.stock_qty.replace(",", ".")) || 0
-        const minQty = Number.parseFloat(r.min_stock_qty.replace(",", ".")) || 0
-        const costCents = parseEurToCents(r.unit_cost)
+        const qty = Math.max(0, Number.parseFloat(r.stock_qty.replace(",", ".")) || 0)
+        const minQty = Math.max(0, Number.parseFloat(r.min_stock_qty.replace(",", ".")) || 0)
+        const costCents = Math.max(0, parseEurToCents(r.unit_cost))
         const matchId = (r.sku && bySku.get(r.sku)) || byName.get(r.name.trim().toLowerCase())
 
         if (matchId) {
-          await supabase
+          const { error } = await supabase
             .from("ros_materials")
             .update({
+              name: r.name.trim(),
               stock_qty: qty,
               min_stock_qty: minQty,
               unit_cost_cents: costCents,
               last_purchase_url: r.url.trim(),
             })
             .eq("id", matchId)
+          if (error) throw new Error(error.message)
         } else {
-          await supabase.from("ros_materials").insert({
+          const { error } = await supabase.from("ros_materials").insert({
             sku: r.sku,
             name: r.name.trim(),
             category: r.category,
@@ -263,6 +303,7 @@ export function OnboardingView() {
             unit_cost_cents: costCents,
             last_purchase_url: r.url.trim(),
           })
+          if (error) throw new Error(error.message)
         }
         upserted++
       }
@@ -332,7 +373,7 @@ export function OnboardingView() {
     <div className="space-y-6">
       <PageHeader
         eyebrow="Setup Attività Già Avviata"
-        title="Onboarding Rapido"
+        title="Configurazione Iniziale"
         description="Carica in 3 minuti cassa reale, catalogo con Distinta Base (BOM), scorte attuali e storico Reel. Tutto resta sempre modificabile e reversibile."
       />
 
@@ -351,7 +392,7 @@ export function OnboardingView() {
                 step > s.n ? "bg-emerald/20 text-emerald" : step === s.n ? "brand-gradient text-[#16100a]" : "bg-secondary text-muted-foreground"
               }`}
             >
-              {step > s.n ? "✓" : s.n}
+              {step > s.n ? <Check className="size-3.5" /> : s.n}
             </span>
             <span className="truncate text-xs font-medium">{s.title}</span>
           </button>
@@ -448,9 +489,16 @@ export function OnboardingView() {
 
       {step === 3 && (
         <GlassCard className="space-y-5">
-          <div>
-            <h2 className="font-display text-lg font-semibold">3. Griglia rapida scorte attuali & Import CSV</h2>
-            <p className="text-xs text-muted-foreground">Inserisci le quantità che hai adesso in casa: ogni vendita futura le scalerà automaticamente.</p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="font-display text-lg font-semibold">3. Griglia rapida scorte attuali & Import CSV</h2>
+              <p className="text-xs text-muted-foreground">
+                Quantità già caricate dal tuo magazzino reale (modificando e salvando aggiorni i valori in 1 clic).
+              </p>
+            </div>
+            <Button type="button" variant="secondary" size="sm" onClick={addEmptyRow}>
+              <Plus className="size-3.5" /> Aggiungi riga
+            </Button>
           </div>
 
           <div className="surface-inset space-y-2 rounded-xl p-4">
@@ -470,14 +518,15 @@ export function OnboardingView() {
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[680px] text-xs">
+            <table className="w-full min-w-[720px] text-xs">
               <thead>
                 <tr className="border-b border-border text-left font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
                   <th className="pb-2 pr-2">Materiale</th>
                   <th className="w-24 pb-2 pr-2">Qta attuale</th>
                   <th className="w-24 pb-2 pr-2">Scorta min</th>
                   <th className="w-24 pb-2 pr-2">Costo €</th>
-                  <th className="pb-2">Link fornitore</th>
+                  <th className="pb-2 pr-2">Link fornitore</th>
+                  <th className="w-9 pb-2" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/50">
@@ -487,6 +536,7 @@ export function OnboardingView() {
                       <Input
                         value={row.name}
                         onChange={(e) => setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
+                        placeholder="Nome materiale"
                         className="h-8 text-xs"
                       />
                     </td>
@@ -514,13 +564,25 @@ export function OnboardingView() {
                         inputMode="decimal"
                       />
                     </td>
-                    <td className="py-1.5">
+                    <td className="py-1.5 pr-2">
                       <Input
                         value={row.url}
                         onChange={(e) => setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, url: e.target.value } : r)))}
                         placeholder="https://..."
                         className="h-8 text-xs"
                       />
+                    </td>
+                    <td className="py-1.5 text-right">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="size-8"
+                        aria-label="Rimuovi riga"
+                        onClick={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash2 className="size-3.5 text-crimson" />
+                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -587,7 +649,7 @@ export function OnboardingView() {
           </div>
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <CheckCircle2 className="size-3.5 text-emerald" />
-            <span>Potrai sempre riaprire questo setup da Sistema → Onboarding Rapido.</span>
+            <span>Potrai sempre riaprire questo setup dal menu laterale → Configurazione Iniziale.</span>
           </div>
         </GlassCard>
       )}

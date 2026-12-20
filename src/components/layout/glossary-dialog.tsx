@@ -81,7 +81,7 @@ export function GlossaryDialog({ open, onOpenChange }: { open: boolean; onOpenCh
             <div className="surface-inset space-y-1.5 rounded-xl p-3.5">
               <p className="text-sm font-semibold">3. Controlla sempre le soglie DAC7 e la soglia annua (5.000 €)</p>
               <p className="text-muted-foreground">
-                Le piattaforme come eBay e Wallapop comunicano al fisco chi supera in un anno solare <strong>30 cessioni</strong> oppure <strong>2.000 €</strong> su quella singola piattaforma (regola UE DAC7). Dentro <strong>Soldi & Budget</strong> e in Dashboard trovi le barre automatiche per tenere tutto sotto controllo.
+                Le piattaforme come eBay e Wallapop comunicano al fisco chi supera in un anno solare <strong>30 cessioni</strong> oppure <strong>2.000 €</strong> su quella singola piattaforma (regola UE DAC7). Dentro <strong>Soldi &amp; Zero P.IVA</strong> e in Dashboard trovi le barre automatiche per tenere tutto sotto controllo.
               </p>
             </div>
             <div className="surface-inset space-y-1.5 rounded-xl p-3.5">

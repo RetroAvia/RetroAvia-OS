@@ -59,7 +59,8 @@ src/
 - **Indici FK completi**: migrazione `20261220000002_ros_indexes_and_compliance.sql` (0 foreign key non indicizzate).
 - **Conformità Zero P.IVA / DAC7**: `ros_settings` include `annual_occasional_limit_cents` (5.000 €), `dac7_sales_limit` (30 cessioni) e `dac7_amount_limit_cents` (2.000 € per piattaforma). Motore puro in `src/features/finance/engine/compliance.ts` + generatore 1-clic *Ricevuta di Cessione Occasionale tra Privati*.
 - **Guida Principianti**: `src/config/glossary.ts` + `InfoTip` viewport-clamped + modale `? Guida` nella Topbar.
-- **Soft Delete Universale**: ogni entità principale ha `deleted_at timestamptz` (recuperabile da `/trash`) e ogni azione rilevante scrive in `ros_activity_log` per abilitare **Undo in 1 clic** (incluso ripristino automatico stock BOM e transazioni cassa sugli ordini).
+- **Soft Delete Universale**: ogni entità principale ha `deleted_at timestamptz` (recuperabile da `/trash` con filtri per tipo e svuotamento massivo `emptyTrash()`) e ogni azione rilevante scrive in `ros_activity_log` per abilitare **Undo in 1 clic** (incluso ripristino/riallineamento automatico stock BOM e transazioni cassa sugli ordini sia su `soft_delete`/`restore` sia su `undoActivity`).
+- **Affidabilità & PWA**: `src/app/icon.svg`, `src/app/manifest.ts`, error boundary brandizzati (`src/app/(app)/error.tsx`, `src/app/global-error.tsx`), `BrandLogo` con gradient SVG univoco (`useId()`), badge live nella sidebar/drawer mobile e persistenza `sidebarCollapsed`.
 - **RPC Atomiche**:
   - `ros_apply_order_stock(p_order_id, p_mode)`: scala o ripristina atomicamente i componenti BOM con tracciamento in `ros_stock_movements`.
   - `ros_get_site_pulse(p_days)`: aggrega in sola lettura analytics, sondaggi, Sfida Creativa e stato Banco Live dalle tabelle `retroavia_*`.

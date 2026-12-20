@@ -64,10 +64,52 @@ export async function softDeleteEntity(
   })
 }
 
+const ORDER_ACTIVE_STOCK_STATUSES = new Set(["in_progress", "packed", "shipped", "delivered"])
+
+const TRASH_DELETE_ORDER: SoftDeletableTable[] = [
+  "ros_shipments",
+  "ros_transactions",
+  "ros_orders",
+  "ros_content_items",
+  "ros_hooks",
+  "ros_templates",
+  "ros_products",
+  "ros_materials",
+  "ros_customers",
+  "ros_suppliers",
+]
+
+async function syncOrderSideEffects(orderId: string, mode: "deleted" | "restored"): Promise<void> {
+  const supabase = createClient()
+  const { data: order } = await supabase
+    .from("ros_orders")
+    .select("status, stock_deducted")
+    .eq("id", orderId)
+    .maybeSingle()
+
+  if (mode === "deleted") {
+    if (order?.stock_deducted) {
+      await supabase.rpc("ros_apply_order_stock", { p_order_id: orderId, p_mode: "restore" })
+    }
+    await supabase.from("ros_transactions").update({ deleted_at: new Date().toISOString() }).eq("order_id", orderId)
+  } else {
+    if (!order) return
+    if (order.status !== "cancelled") {
+      await supabase.from("ros_transactions").update({ deleted_at: null }).eq("order_id", orderId)
+    }
+    if (ORDER_ACTIVE_STOCK_STATUSES.has(order.status) && !order.stock_deducted) {
+      await supabase.rpc("ros_apply_order_stock", { p_order_id: orderId, p_mode: "deduct" })
+    }
+  }
+}
+
 export async function restoreEntity(table: SoftDeletableTable, id: string, label: string): Promise<RosActivityLog | null> {
   const supabase = createClient()
   const { error } = await supabase.from(table).update({ deleted_at: null }).eq("id", id)
   if (error) throw new Error(error.message)
+  if (table === "ros_orders") {
+    await syncOrderSideEffects(id, "restored")
+  }
   return logActivity({
     entityType: table,
     entityId: id,
@@ -80,6 +122,17 @@ export async function hardDeleteEntity(table: SoftDeletableTable, id: string): P
   const supabase = createClient()
   const { error } = await supabase.from(table).delete().eq("id", id)
   if (error) throw new Error(error.message)
+}
+
+export async function emptyTrash(): Promise<number> {
+  const supabase = createClient()
+  let removed = 0
+  for (const table of TRASH_DELETE_ORDER) {
+    const { data, error } = await supabase.from(table).delete().not("deleted_at", "is", null).select("id")
+    if (error) throw new Error(`Errore svuotamento ${ENTITY_LABELS[table]}: ${error.message}`)
+    removed += data?.length ?? 0
+  }
+  return removed
 }
 
 export interface TrashItem {
@@ -133,12 +186,21 @@ export async function undoActivity(entry: RosActivityLog): Promise<boolean> {
   if (entry.action === "soft_delete") {
     const { error } = await supabase.from(table).update({ deleted_at: null }).eq("id", entry.entity_id)
     if (error) throw new Error(error.message)
+    if (table === "ros_orders") {
+      await syncOrderSideEffects(entry.entity_id, "restored")
+    }
   } else if (entry.action === "create") {
     const { error } = await supabase.from(table).update({ deleted_at: new Date().toISOString() }).eq("id", entry.entity_id)
     if (error) throw new Error(error.message)
+    if (table === "ros_orders") {
+      await syncOrderSideEffects(entry.entity_id, "deleted")
+    }
   } else if (entry.action === "restore") {
     const { error } = await supabase.from(table).update({ deleted_at: new Date().toISOString() }).eq("id", entry.entity_id)
     if (error) throw new Error(error.message)
+    if (table === "ros_orders") {
+      await syncOrderSideEffects(entry.entity_id, "deleted")
+    }
   } else if ((entry.action === "update" || entry.action === "status_change") && entry.before_data && typeof entry.before_data === "object" && !Array.isArray(entry.before_data)) {
     const patch: Record<string, unknown> = { ...(entry.before_data as Record<string, unknown>) }
     delete patch.id

@@ -10,6 +10,7 @@ import {
   Minus,
   Pencil,
   Plus,
+  Search,
   ShoppingCart,
   Store,
   Trash2,
@@ -39,6 +40,7 @@ import {
   computeMaxBuildableUnits,
   computePricingBreakdown,
   computeProductUnitCost,
+  type SupplierReorderGroup,
 } from "@/features/inventory/engine/bom"
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
@@ -61,6 +63,16 @@ import {
   type RosProduct,
   type RosSupplier,
 } from "@/types/domain"
+
+const MATERIAL_CATEGORIES: Array<{ value: "all" | MaterialCategory; label: string }> = [
+  { value: "all", label: "Tutti" },
+  { value: "watch_base", label: "Orologi" },
+  { value: "packaging", label: "Scatole & Kit" },
+  { value: "filament", label: "Filamento" },
+  { value: "shell", label: "Scocche" },
+  { value: "electronic", label: "Elettronica" },
+  { value: "component", label: "Altro" },
+]
 
 export function InventoryView() {
   const queryClient = useQueryClient()
@@ -94,6 +106,10 @@ export function InventoryView() {
   const [calcChannelId, setCalcChannelId] = useState("ebay")
   const [calcShipping, setCalcShipping] = useState("5,90")
   const [search, setSearch] = useState("")
+  const [catFilter, setCatFilter] = useState<"all" | MaterialCategory>("all")
+  const [onlyLow, setOnlyLow] = useState(false)
+  const [busyMatId, setBusyMatId] = useState<string | null>(null)
+  const [busySupplier, setBusySupplier] = useState<string | null>(null)
 
   const totalValue = useMemo(() => computeInventoryValueCents(materials), [materials])
   const lowStock = useMemo(() => computeLowStockMaterials(materials), [materials])
@@ -101,27 +117,37 @@ export function InventoryView() {
 
   const filteredMaterials = useMemo(() => {
     const q = search.trim().toLowerCase()
-    if (!q) return materials
-    return materials.filter((m) => m.name.toLowerCase().includes(q) || m.sku.toLowerCase().includes(q))
-  }, [materials, search])
+    return materials.filter((m) => {
+      if (catFilter !== "all" && m.category !== catFilter) return false
+      if (onlyLow && Number(m.stock_qty) > Number(m.min_stock_qty)) return false
+      if (!q) return true
+      return m.name.toLowerCase().includes(q) || m.sku.toLowerCase().includes(q)
+    })
+  }, [materials, search, catFilter, onlyLow])
 
   const adjustStock = async (mat: RosMaterial, delta: number) => {
+    const currentQty = Number(mat.stock_qty)
+    const nextQty = Math.max(0, currentQty + delta)
+    if (nextQty === currentQty) return
+    setBusyMatId(mat.id)
     try {
       const supabase = createClient()
-      const nextQty = Math.max(0, Number(mat.stock_qty) + delta)
       const { error } = await supabase.from("ros_materials").update({ stock_qty: nextQty }).eq("id", mat.id)
       if (error) throw new Error(error.message)
+      const actualDelta = nextQty - currentQty
       await supabase.from("ros_stock_movements").insert({
         material_id: mat.id,
-        delta_qty: delta,
+        delta_qty: actualDelta,
         reason: "manual",
         unit_cost_cents: mat.unit_cost_cents,
-        notes: `Rettifica rapida ${delta > 0 ? "+" : ""}${delta}`,
+        notes: `Rettifica rapida ${actualDelta > 0 ? "+" : ""}${actualDelta}`,
       })
       void queryClient.invalidateQueries({ queryKey: ["ros", "materials"] })
       toast.success(`${mat.name}: ${nextQty} ${mat.unit}`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore aggiornamento scorta")
+    } finally {
+      setBusyMatId(null)
     }
   }
 
@@ -143,31 +169,61 @@ export function InventoryView() {
     void queryClient.invalidateQueries()
   }
 
-  const createReorderOrder = async (supplierId: string | null, supplierName: string, totalCents: number) => {
+  const createReorderOrder = async (group: SupplierReorderGroup) => {
+    setBusySupplier(group.supplierName)
     try {
       const supabase = createClient()
-      await supabase.from("ros_transactions").insert({
-        type: "expense",
-        category: "materials",
-        amount_cents: totalCents,
-        supplier_id: supplierId,
-        occurred_on: todayIso(),
-        description: `Riordino scorte: ${supplierName}`,
-      })
-      await supabase.from("ros_shipments").insert({
+      const itemized = group.items.map((i) => `${i.material.name} x${i.suggestedQty} ${i.material.unit}`).join(", ")
+
+      const { data: tx, error: txErr } = await supabase
+        .from("ros_transactions")
+        .insert({
+          type: "expense",
+          category: "materials",
+          amount_cents: group.estimatedTotalCents,
+          supplier_id: group.supplierId,
+          occurred_on: todayIso(),
+          description: `Riordino scorte: ${group.supplierName}`,
+          notes: itemized,
+        })
+        .select("id")
+        .single()
+      if (txErr) throw new Error(txErr.message)
+
+      const { error: shipErr } = await supabase.from("ros_shipments").insert({
         direction: "inbound",
-        supplier_id: supplierId,
-        label: `Riordino ${supplierName}`,
+        supplier_id: group.supplierId,
+        label: `Riordino ${group.supplierName}`,
         status: "label_created",
+        notes: itemized,
       })
-      toast.success(`Spesa e pacco in arrivo creati per ${supplierName}!`)
+      if (shipErr) throw new Error(shipErr.message)
+
+      const act = tx
+        ? await logActivity({
+            entityType: "ros_transactions",
+            entityId: tx.id,
+            action: "create",
+            summary: `Riordino scorte ${group.supplierName} (${formatEur(group.estimatedTotalCents)})`,
+          })
+        : null
+      notifyWithUndo(`Spesa e pacco in arrivo creati per ${group.supplierName}!`, act)
       void queryClient.invalidateQueries()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore creazione riordino")
+    } finally {
+      setBusySupplier(null)
     }
   }
 
-  const calcChannel = channels.find((c) => c.id === calcChannelId) ?? { id: "ebay", label: "eBay", feePct: 11.5, fixedFeeCents: 35, publicApproved: true, url: "" }
+  const calcChannel = channels.find((c) => c.id === calcChannelId) ?? {
+    id: "ebay",
+    label: "eBay",
+    feePct: 11.5,
+    fixedFeeCents: 35,
+    publicApproved: true,
+    url: "",
+  }
   const calcShippingCents = parseEurToCents(calcShipping)
 
   if (materialsQuery.isLoading || productsQuery.isLoading) {
@@ -182,13 +238,34 @@ export function InventoryView() {
         description="Vedi subito quanto vale il materiale che hai in casa, quanti ordini puoi preparare oggi, i costi della stampa 3D Bambu A1 e cosa ricomprare."
         actions={
           <>
-            <Button variant="secondary" size="sm" onClick={() => { setEditSup(null); setSupDialog(true) }}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setEditSup(null)
+                setSupDialog(true)
+              }}
+            >
               <Plus className="size-3.5" /> Fornitore
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => { setEditMat(null); setMatDialog(true) }}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setEditMat(null)
+                setMatDialog(true)
+              }}
+            >
               <Plus className="size-3.5" /> Materiale
             </Button>
-            <Button variant="brand" size="sm" onClick={() => { setEditProd(null); setProdDialog(true) }}>
+            <Button
+              variant="brand"
+              size="sm"
+              onClick={() => {
+                setEditProd(null)
+                setProdDialog(true)
+              }}
+            >
               <Plus className="size-3.5" /> Prodotto
             </Button>
           </>
@@ -210,16 +287,64 @@ export function InventoryView() {
         </TabsList>
 
         <TabsContent value="materials" className="space-y-4">
-          <div className="max-w-sm">
-            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Cerca nome o codice articolo..." />
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative w-full sm:max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Cerca nome o codice articolo..."
+                className="pl-9"
+              />
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant={onlyLow ? "crimson" : "outline"}
+              onClick={() => setOnlyLow((v) => !v)}
+              className="shrink-0"
+            >
+              <AlertTriangle className="size-3.5" /> Solo quasi finiti ({lowStock.length})
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {MATERIAL_CATEGORIES.map((c) => (
+              <button
+                key={c.value}
+                type="button"
+                onClick={() => setCatFilter(c.value)}
+                className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                  catFilter === c.value
+                    ? "border-gold/45 bg-gold/15 text-gold"
+                    : "border-border bg-secondary/50 text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {c.label}
+              </button>
+            ))}
           </div>
 
           {filteredMaterials.length === 0 ? (
             <EmptyState
               icon={Boxes}
-              title="Nessun materiale in magazzino"
-              description="Vai nella Configurazione Iniziale per caricare la lista base RetroAvia oppure aggiungi il primo pezzo a mano."
-              action={<Button variant="brand" onClick={() => { setEditMat(null); setMatDialog(true) }}><Plus className="size-4" /> Aggiungi materiale</Button>}
+              title={materials.length === 0 ? "Nessun materiale in magazzino" : "Nessun materiale corrisponde ai filtri"}
+              description={
+                materials.length === 0
+                  ? "Vai nella Configurazione Iniziale per caricare la lista base RetroAvia oppure aggiungi il primo pezzo a mano."
+                  : "Prova a rimuovere i filtri di categoria o ricerca."
+              }
+              action={
+                <Button
+                  variant="brand"
+                  onClick={() => {
+                    setEditMat(null)
+                    setMatDialog(true)
+                  }}
+                >
+                  <Plus className="size-4" /> Aggiungi materiale
+                </Button>
+              }
             />
           ) : (
             <div className="grid gap-3">
@@ -227,6 +352,7 @@ export function InventoryView() {
                 const isLow = Number(mat.stock_qty) <= Number(mat.min_stock_qty)
                 const sup = suppliers.find((s) => s.id === mat.preferred_supplier_id)
                 const buyUrl = safeExternalUrl(mat.last_purchase_url || sup?.website_url)
+                const isBusy = busyMatId === mat.id
                 return (
                   <GlassCard key={mat.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 space-y-1">
@@ -242,22 +368,45 @@ export function InventoryView() {
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <div className="surface-inset flex items-center gap-1 rounded-xl p-1">
-                        <Button variant="ghost" size="icon-sm" onClick={() => adjustStock(mat, mat.unit === "g" ? -50 : -1)} aria-label="Diminuisci">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          disabled={isBusy || Number(mat.stock_qty) <= 0}
+                          onClick={() => adjustStock(mat, mat.unit === "g" ? -50 : -1)}
+                          aria-label="Diminuisci"
+                        >
                           <Minus className="size-3.5" />
                         </Button>
                         <span className={`min-w-[68px] text-center font-mono text-sm font-semibold tabular-nums ${isLow ? "text-crimson" : "text-foreground"}`}>
                           {Number(mat.stock_qty)} {mat.unit}
                         </span>
-                        <Button variant="ghost" size="icon-sm" onClick={() => adjustStock(mat, mat.unit === "g" ? 50 : 1)} aria-label="Aumenta">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          disabled={isBusy}
+                          onClick={() => adjustStock(mat, mat.unit === "g" ? 50 : 1)}
+                          aria-label="Aumenta"
+                        >
                           <Plus className="size-3.5" />
                         </Button>
                       </div>
                       {buyUrl && (
                         <Button asChild variant="outline" size="icon-sm" title="Apri sito dove comprarlo">
-                          <a href={buyUrl} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-3.5" /></a>
+                          <a href={buyUrl} target="_blank" rel="noopener noreferrer">
+                            <ExternalLink className="size-3.5" />
+                          </a>
                         </Button>
                       )}
-                      <Button variant="secondary" size="sm" onClick={() => { setEditMat(mat); setMatDialog(true) }}>Modifica</Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setEditMat(mat)
+                          setMatDialog(true)
+                        }}
+                      >
+                        Modifica
+                      </Button>
                       <Button variant="ghost" size="icon-sm" onClick={() => removeMaterial(mat)} title="Sposta nel cestino">
                         <Trash2 className="size-3.5 text-crimson" />
                       </Button>
@@ -278,7 +427,9 @@ export function InventoryView() {
               <Label>Piattaforma</Label>
               <NativeSelect value={calcChannelId} onChange={(e) => setCalcChannelId(e.target.value)}>
                 {channels.map((c) => (
-                  <option key={c.id} value={c.id}>{c.label} ({c.feePct}%)</option>
+                  <option key={c.id} value={c.id}>
+                    {c.label} ({c.feePct}%)
+                  </option>
                 ))}
               </NativeSelect>
             </div>
@@ -286,6 +437,14 @@ export function InventoryView() {
               <Label>Spedizione (€)</Label>
               <Input value={calcShipping} onChange={(e) => setCalcShipping(e.target.value)} inputMode="decimal" />
             </div>
+            <Button
+              type="button"
+              size="sm"
+              variant={calcShippingCents === 0 ? "brand" : "outline"}
+              onClick={() => setCalcShipping(calcShippingCents === 0 ? "5,90" : "0,00")}
+            >
+              {calcShippingCents === 0 ? "A carico cliente (0 €)" : "Imposta 0 € (a carico cliente)"}
+            </Button>
           </GlassCard>
 
           {products.length === 0 ? (
@@ -308,7 +467,10 @@ export function InventoryView() {
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <p className="font-display text-base font-semibold">{prod.name}</p>
-                          <p className="text-xs text-muted-foreground">{linkedCount} materiali collegati {prod.print_time_min > 0 ? `· Stampa 3D ${prod.print_time_min} min (${prod.filament_grams}g)` : ""}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {linkedCount} materiali collegati{" "}
+                            {prod.print_time_min > 0 ? `· Stampa 3D ${prod.print_time_min} min (${prod.filament_grams}g)` : ""}
+                          </p>
                         </div>
                         <span className="font-mono text-sm font-bold text-gold tabular-nums">{formatEur(prod.base_price_cents)}</span>
                       </div>
@@ -329,11 +491,15 @@ export function InventoryView() {
 
                       <div className="surface-inset grid grid-cols-3 gap-2 rounded-xl p-3 text-center">
                         <div>
-                          <p className="text-[10px] uppercase text-muted-foreground">Costo pezzi+3D <InfoTip term="stampa_3d" /></p>
+                          <p className="text-[10px] uppercase text-muted-foreground">
+                            Costo pezzi+3D <InfoTip term="stampa_3d" />
+                          </p>
                           <p className="font-mono text-xs font-semibold tabular-nums">{formatEur(cost.totalUnitCostCents)}</p>
                         </div>
                         <div>
-                          <p className="text-[10px] uppercase text-muted-foreground">Com. {calcChannel.label} <InfoTip term="commissione" /></p>
+                          <p className="text-[10px] uppercase text-muted-foreground">
+                            Com. {calcChannel.label} <InfoTip term="commissione" />
+                          </p>
                           <p className="font-mono text-xs font-semibold tabular-nums">{formatEur(pricing.platformFeeCents)}</p>
                         </div>
                         <div>
@@ -343,13 +509,25 @@ export function InventoryView() {
                           </p>
                         </div>
                       </div>
+                      <p className="text-[11px] text-muted-foreground tabular-nums">
+                        Prezzo minimo di pareggio su {calcChannel.label}: <strong className="text-foreground">{formatEur(pricing.breakEvenPriceCents)}</strong>
+                      </p>
                     </div>
 
                     <div className="flex flex-wrap gap-2">
                       <Button variant="brand" size="sm" onClick={() => setBomProduct(prod)}>
                         <Layers className="size-3.5" /> Lista Materiali
                       </Button>
-                      <Button variant="secondary" size="sm" onClick={() => { setEditProd(prod); setProdDialog(true) }}>Modifica</Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setEditProd(prod)
+                          setProdDialog(true)
+                        }}
+                      >
+                        Modifica
+                      </Button>
                       <Button variant="ghost" size="icon-sm" onClick={() => removeProduct(prod)} title="Sposta nel cestino">
                         <Trash2 className="size-3.5 text-crimson" />
                       </Button>
@@ -374,6 +552,7 @@ export function InventoryView() {
               <div className="grid gap-4">
                 {reorderCart.map((group) => {
                   const url = safeExternalUrl(group.websiteUrl)
+                  const isBusy = busySupplier === group.supplierName
                   return (
                     <GlassCard key={group.supplierName} className="space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -393,8 +572,8 @@ export function InventoryView() {
                               </a>
                             </Button>
                           )}
-                          <Button variant="brand" size="sm" onClick={() => createReorderOrder(group.supplierId, group.supplierName, group.estimatedTotalCents)}>
-                            Segna comprato
+                          <Button variant="brand" size="sm" disabled={isBusy} onClick={() => createReorderOrder(group)}>
+                            {isBusy ? "Salvataggio..." : "Segna comprato"}
                           </Button>
                         </div>
                       </div>
@@ -422,7 +601,14 @@ export function InventoryView() {
               title={`I tuoi Fornitori (${suppliers.length})`}
               description="Modifica o elimina liberamente i negozi dove compri i materiali"
               action={
-                <Button variant="secondary" size="sm" onClick={() => { setEditSup(null); setSupDialog(true) }}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setEditSup(null)
+                    setSupDialog(true)
+                  }}
+                >
                   <Plus className="size-3.5" /> Aggiungi Fornitore
                 </Button>
               }
@@ -444,10 +630,20 @@ export function InventoryView() {
                       <div className="flex shrink-0 items-center gap-1.5">
                         {url && (
                           <Button asChild variant="outline" size="icon-sm">
-                            <a href={url} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-3.5" /></a>
+                            <a href={url} target="_blank" rel="noopener noreferrer">
+                              <ExternalLink className="size-3.5" />
+                            </a>
                           </Button>
                         )}
-                        <Button variant="ghost" size="icon-sm" onClick={() => { setEditSup(sup); setSupDialog(true) }} title="Modifica">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => {
+                            setEditSup(sup)
+                            setSupDialog(true)
+                          }}
+                          title="Modifica"
+                        >
                           <Pencil className="size-3.5" />
                         </Button>
                         <Button variant="ghost" size="icon-sm" onClick={() => removeSupplier(sup)} title="Sposta nel cestino">
@@ -469,24 +665,34 @@ export function InventoryView() {
         onOpenChange={setMatDialog}
         material={editMat}
         suppliers={suppliers}
-        onSaved={() => void queryClient.invalidateQueries()}
+        onSaved={(msg, act) => {
+          notifyWithUndo(msg, act)
+          void queryClient.invalidateQueries()
+        }}
       />
       <ProductModal
         key={editProd ? editProd.id : prodDialog ? "new-prod" : "closed-prod"}
         open={prodDialog}
         onOpenChange={setProdDialog}
         product={editProd}
-        onSaved={() => void queryClient.invalidateQueries()}
+        onSaved={(msg, act) => {
+          notifyWithUndo(msg, act)
+          void queryClient.invalidateQueries()
+        }}
       />
       <SupplierModal
         key={editSup ? editSup.id : supDialog ? "new-sup" : "closed-sup"}
         open={supDialog}
         onOpenChange={setSupDialog}
         supplier={editSup}
-        onSaved={() => void queryClient.invalidateQueries()}
+        onSaved={(msg, act) => {
+          notifyWithUndo(msg, act)
+          void queryClient.invalidateQueries()
+        }}
       />
       {bomProduct && (
         <BomModal
+          key={bomProduct.id}
           product={bomProduct}
           materials={materials}
           bomItems={bomItems.filter((b) => b.product_id === bomProduct.id)}
@@ -509,7 +715,7 @@ function MaterialModal({
   onOpenChange: (o: boolean) => void
   material: RosMaterial | null
   suppliers: Array<{ id: string; name: string }>
-  onSaved: () => void
+  onSaved: (msg: string, act: Awaited<ReturnType<typeof logActivity>>) => void
 }) {
   const [name, setName] = useState(material?.name ?? "")
   const [sku, setSku] = useState(material?.sku ?? "")
@@ -541,23 +747,42 @@ function MaterialModal({
                 sku: sku.trim(),
                 category,
                 unit,
-                stock_qty: Number.parseFloat(qty.replace(",", ".")) || 0,
-                min_stock_qty: Number.parseFloat(minQty.replace(",", ".")) || 0,
-                unit_cost_cents: parseEurToCents(cost),
+                stock_qty: Math.max(0, Number.parseFloat(qty.replace(",", ".")) || 0),
+                min_stock_qty: Math.max(0, Number.parseFloat(minQty.replace(",", ".")) || 0),
+                unit_cost_cents: Math.max(0, parseEurToCents(cost)),
                 preferred_supplier_id: supplierId || null,
                 last_purchase_url: url.trim(),
               }
+              let act: Awaited<ReturnType<typeof logActivity>> = null
               if (material) {
                 const { error } = await supabase.from("ros_materials").update(payload).eq("id", material.id)
                 if (error) throw new Error(error.message)
-                await logActivity({ entityType: "ros_materials", entityId: material.id, action: "update", summary: `Modificato materiale: ${payload.name}` })
+                act = await logActivity({
+                  entityType: "ros_materials",
+                  entityId: material.id,
+                  action: "update",
+                  summary: `Modificato materiale: ${payload.name}`,
+                  beforeData: {
+                    name: material.name,
+                    sku: material.sku,
+                    stock_qty: material.stock_qty,
+                    min_stock_qty: material.min_stock_qty,
+                    unit_cost_cents: material.unit_cost_cents,
+                  },
+                })
               } else {
                 const { data, error } = await supabase.from("ros_materials").insert(payload).select("id").single()
                 if (error) throw new Error(error.message)
-                if (data) await logActivity({ entityType: "ros_materials", entityId: data.id, action: "create", summary: `Nuovo materiale: ${payload.name}` })
+                if (data) {
+                  act = await logActivity({
+                    entityType: "ros_materials",
+                    entityId: data.id,
+                    action: "create",
+                    summary: `Nuovo materiale: ${payload.name}`,
+                  })
+                }
               }
-              toast.success("Materiale salvato")
-              onSaved()
+              onSaved("Materiale salvato", act)
               onOpenChange(false)
             } catch (err) {
               toast.error(err instanceof Error ? err.message : "Errore")
@@ -567,8 +792,14 @@ function MaterialModal({
           }}
         >
           <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2 space-y-1"><Label>Nome</Label><Input required value={name} onChange={(e) => setName(e.target.value)} /></div>
-            <div className="space-y-1"><Label>Codice <InfoTip term="codice_articolo" /></Label><Input value={sku} onChange={(e) => setSku(e.target.value)} /></div>
+            <div className="col-span-2 space-y-1">
+              <Label>Nome</Label>
+              <Input required value={name} onChange={(e) => setName(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label>Codice <InfoTip term="codice_articolo" /></Label>
+              <Input value={sku} onChange={(e) => setSku(e.target.value)} />
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
@@ -595,23 +826,43 @@ function MaterialModal({
             </div>
           </div>
           <div className="grid grid-cols-3 gap-3">
-            <div className="space-y-1"><Label>Quantità ora</Label><Input value={qty} onChange={(e) => setQty(e.target.value)} inputMode="decimal" /></div>
-            <div className="space-y-1"><Label>Avvisa sotto</Label><Input value={minQty} onChange={(e) => setMinQty(e.target.value)} inputMode="decimal" /></div>
-            <div className="space-y-1"><Label>Costo €</Label><Input value={cost} onChange={(e) => setCost(e.target.value)} inputMode="decimal" /></div>
+            <div className="space-y-1">
+              <Label>Quantità ora</Label>
+              <Input value={qty} onChange={(e) => setQty(e.target.value)} inputMode="decimal" />
+            </div>
+            <div className="space-y-1">
+              <Label>Avvisa sotto</Label>
+              <Input value={minQty} onChange={(e) => setMinQty(e.target.value)} inputMode="decimal" />
+            </div>
+            <div className="space-y-1">
+              <Label>Costo €</Label>
+              <Input value={cost} onChange={(e) => setCost(e.target.value)} inputMode="decimal" />
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <Label>Negozio preferito</Label>
               <NativeSelect value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
                 <option value="">Nessuno</option>
-                {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
               </NativeSelect>
             </div>
-            <div className="space-y-1"><Label>Link diretto</Label><Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://..." /></div>
+            <div className="space-y-1">
+              <Label>Link diretto</Label>
+              <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://..." />
+            </div>
           </div>
           <DialogFooter>
-            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>Annulla</Button>
-            <Button type="submit" variant="brand" disabled={busy}>{busy ? "Salvataggio..." : "Salva"}</Button>
+            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
+              Annulla
+            </Button>
+            <Button type="submit" variant="brand" disabled={busy}>
+              {busy ? "Salvataggio..." : "Salva"}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -619,13 +870,24 @@ function MaterialModal({
   )
 }
 
-function ProductModal({ open, onOpenChange, product, onSaved }: { open: boolean; onOpenChange: (o: boolean) => void; product: RosProduct | null; onSaved: () => void }) {
+function ProductModal({
+  open,
+  onOpenChange,
+  product,
+  onSaved,
+}: {
+  open: boolean
+  onOpenChange: (o: boolean) => void
+  product: RosProduct | null
+  onSaved: (msg: string, act: Awaited<ReturnType<typeof logActivity>>) => void
+}) {
   const [name, setName] = useState(product?.name ?? "")
   const [sku, setSku] = useState(product?.sku ?? "")
   const [category, setCategory] = useState<ProductCategory>((product?.category as ProductCategory) ?? "casio_mod")
   const [price, setPrice] = useState(centsToInput(product?.base_price_cents ?? 3990))
   const [printMin, setPrintMin] = useState(String(product?.print_time_min ?? 0))
   const [grams, setGrams] = useState(String(product?.filament_grams ?? 0))
+  const [laborMin, setLaborMin] = useState(String(product?.labor_min ?? 0))
   const [busy, setBusy] = useState(false)
 
   return (
@@ -646,19 +908,41 @@ function ProductModal({ open, onOpenChange, product, onSaved }: { open: boolean;
                 name: name.trim(),
                 sku: sku.trim(),
                 category,
-                base_price_cents: parseEurToCents(price),
-                print_time_min: Number.parseInt(printMin, 10) || 0,
-                filament_grams: Number.parseFloat(grams.replace(",", ".")) || 0,
+                base_price_cents: Math.max(0, parseEurToCents(price)),
+                print_time_min: Math.max(0, Number.parseInt(printMin, 10) || 0),
+                filament_grams: Math.max(0, Number.parseFloat(grams.replace(",", ".")) || 0),
+                labor_min: Math.max(0, Number.parseInt(laborMin, 10) || 0),
               }
+              let act: Awaited<ReturnType<typeof logActivity>> = null
               if (product) {
                 const { error } = await supabase.from("ros_products").update(payload).eq("id", product.id)
                 if (error) throw new Error(error.message)
+                act = await logActivity({
+                  entityType: "ros_products",
+                  entityId: product.id,
+                  action: "update",
+                  summary: `Modificato prodotto: ${payload.name}`,
+                  beforeData: {
+                    name: product.name,
+                    base_price_cents: product.base_price_cents,
+                    print_time_min: product.print_time_min,
+                    filament_grams: product.filament_grams,
+                    labor_min: product.labor_min,
+                  },
+                })
               } else {
-                const { error } = await supabase.from("ros_products").insert(payload)
+                const { data, error } = await supabase.from("ros_products").insert(payload).select("id").single()
                 if (error) throw new Error(error.message)
+                if (data) {
+                  act = await logActivity({
+                    entityType: "ros_products",
+                    entityId: data.id,
+                    action: "create",
+                    summary: `Nuovo prodotto: ${payload.name}`,
+                  })
+                }
               }
-              toast.success("Prodotto salvato")
-              onSaved()
+              onSaved("Prodotto salvato", act)
               onOpenChange(false)
             } catch (err) {
               toast.error(err instanceof Error ? err.message : "Errore")
@@ -667,9 +951,15 @@ function ProductModal({ open, onOpenChange, product, onSaved }: { open: boolean;
             }
           }}
         >
-          <div className="space-y-1"><Label>Nome</Label><Input required value={name} onChange={(e) => setName(e.target.value)} /></div>
+          <div className="space-y-1">
+            <Label>Nome</Label>
+            <Input required value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
           <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1"><Label>Codice <InfoTip term="codice_articolo" /></Label><Input value={sku} onChange={(e) => setSku(e.target.value)} /></div>
+            <div className="space-y-1">
+              <Label>Codice <InfoTip term="codice_articolo" /></Label>
+              <Input value={sku} onChange={(e) => setSku(e.target.value)} />
+            </div>
             <div className="space-y-1">
               <Label>Categoria</Label>
               <NativeSelect value={category} onChange={(e) => setCategory(e.target.value as ProductCategory)}>
@@ -681,14 +971,31 @@ function ProductModal({ open, onOpenChange, product, onSaved }: { open: boolean;
               </NativeSelect>
             </div>
           </div>
-          <div className="grid grid-cols-3 gap-3">
-            <div className="space-y-1"><Label>Prezzo €</Label><Input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" /></div>
-            <div className="space-y-1"><Label>Stampa (min)</Label><Input value={printMin} onChange={(e) => setPrintMin(e.target.value)} inputMode="numeric" /></div>
-            <div className="space-y-1"><Label>Filamento (g)</Label><Input value={grams} onChange={(e) => setGrams(e.target.value)} inputMode="decimal" /></div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="space-y-1">
+              <Label>Prezzo €</Label>
+              <Input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" />
+            </div>
+            <div className="space-y-1">
+              <Label>Stampa (min)</Label>
+              <Input value={printMin} onChange={(e) => setPrintMin(e.target.value)} inputMode="numeric" />
+            </div>
+            <div className="space-y-1">
+              <Label>Filamento (g)</Label>
+              <Input value={grams} onChange={(e) => setGrams(e.target.value)} inputMode="decimal" />
+            </div>
+            <div className="space-y-1">
+              <Label>Lavoro (min)</Label>
+              <Input value={laborMin} onChange={(e) => setLaborMin(e.target.value)} inputMode="numeric" />
+            </div>
           </div>
           <DialogFooter>
-            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>Annulla</Button>
-            <Button type="submit" variant="brand" disabled={busy}>{busy ? "Salvataggio..." : "Salva"}</Button>
+            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
+              Annulla
+            </Button>
+            <Button type="submit" variant="brand" disabled={busy}>
+              {busy ? "Salvataggio..." : "Salva"}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -696,11 +1003,22 @@ function ProductModal({ open, onOpenChange, product, onSaved }: { open: boolean;
   )
 }
 
-function SupplierModal({ open, onOpenChange, supplier, onSaved }: { open: boolean; onOpenChange: (o: boolean) => void; supplier: RosSupplier | null; onSaved: () => void }) {
+function SupplierModal({
+  open,
+  onOpenChange,
+  supplier,
+  onSaved,
+}: {
+  open: boolean
+  onOpenChange: (o: boolean) => void
+  supplier: RosSupplier | null
+  onSaved: (msg: string, act: Awaited<ReturnType<typeof logActivity>>) => void
+}) {
   const [name, setName] = useState(supplier?.name ?? "")
   const [url, setUrl] = useState(supplier?.website_url ?? "")
   const [leadDays, setLeadDays] = useState(String(supplier?.avg_lead_days ?? 7))
   const [shipCost, setShipCost] = useState(centsToInput(supplier?.shipping_cost_cents ?? 0))
+  const [busy, setBusy] = useState(false)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -713,31 +1031,77 @@ function SupplierModal({ open, onOpenChange, supplier, onSaved }: { open: boolea
           className="space-y-3"
           onSubmit={async (e) => {
             e.preventDefault()
-            const supabase = createClient()
-            const payload = {
-              name: name.trim(),
-              website_url: url.trim(),
-              avg_lead_days: Number.parseInt(leadDays, 10) || 7,
-              shipping_cost_cents: parseEurToCents(shipCost),
+            setBusy(true)
+            try {
+              const supabase = createClient()
+              const payload = {
+                name: name.trim(),
+                website_url: url.trim(),
+                avg_lead_days: Math.max(1, Number.parseInt(leadDays, 10) || 7),
+                shipping_cost_cents: Math.max(0, parseEurToCents(shipCost)),
+              }
+              let act: Awaited<ReturnType<typeof logActivity>> = null
+              if (supplier) {
+                const { error } = await supabase.from("ros_suppliers").update(payload).eq("id", supplier.id)
+                if (error) throw new Error(error.message)
+                act = await logActivity({
+                  entityType: "ros_suppliers",
+                  entityId: supplier.id,
+                  action: "update",
+                  summary: `Modificato fornitore: ${payload.name}`,
+                  beforeData: {
+                    name: supplier.name,
+                    website_url: supplier.website_url,
+                    avg_lead_days: supplier.avg_lead_days,
+                    shipping_cost_cents: supplier.shipping_cost_cents,
+                  },
+                })
+              } else {
+                const { data, error } = await supabase.from("ros_suppliers").insert(payload).select("id").single()
+                if (error) throw new Error(error.message)
+                if (data) {
+                  act = await logActivity({
+                    entityType: "ros_suppliers",
+                    entityId: data.id,
+                    action: "create",
+                    summary: `Nuovo fornitore: ${payload.name}`,
+                  })
+                }
+              }
+              onSaved(supplier ? "Fornitore aggiornato" : "Fornitore aggiunto", act)
+              onOpenChange(false)
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Errore")
+            } finally {
+              setBusy(false)
             }
-            const { error } = supplier
-              ? await supabase.from("ros_suppliers").update(payload).eq("id", supplier.id)
-              : await supabase.from("ros_suppliers").insert(payload)
-            if (error) return toast.error(error.message)
-            toast.success(supplier ? "Fornitore aggiornato" : "Fornitore aggiunto")
-            onSaved()
-            onOpenChange(false)
           }}
         >
-          <div className="space-y-1"><Label>Nome</Label><Input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Es. AliExpress, Bambu Store, Tipografia..." /></div>
-          <div className="space-y-1"><Label>Sito web</Label><Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://..." /></div>
+          <div className="space-y-1">
+            <Label>Nome</Label>
+            <Input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Es. AliExpress, Bambu Store, Tipografia..." />
+          </div>
+          <div className="space-y-1">
+            <Label>Sito web</Label>
+            <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://..." />
+          </div>
           <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1"><Label>Consegna media (gg)</Label><Input value={leadDays} onChange={(e) => setLeadDays(e.target.value)} inputMode="numeric" /></div>
-            <div className="space-y-1"><Label>Spedizione media €</Label><Input value={shipCost} onChange={(e) => setShipCost(e.target.value)} inputMode="decimal" /></div>
+            <div className="space-y-1">
+              <Label>Consegna media (gg)</Label>
+              <Input value={leadDays} onChange={(e) => setLeadDays(e.target.value)} inputMode="numeric" />
+            </div>
+            <div className="space-y-1">
+              <Label>Spedizione media €</Label>
+              <Input value={shipCost} onChange={(e) => setShipCost(e.target.value)} inputMode="decimal" />
+            </div>
           </div>
           <DialogFooter>
-            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>Annulla</Button>
-            <Button type="submit" variant="brand">Salva</Button>
+            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
+              Annulla
+            </Button>
+            <Button type="submit" variant="brand" disabled={busy}>
+              {busy ? "Salvataggio..." : "Salva"}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -760,31 +1124,54 @@ function BomModal({
 }) {
   const [matId, setMatId] = useState(materials[0]?.id ?? "")
   const [qty, setQty] = useState("1")
+  const [busy, setBusy] = useState(false)
+
+  const effectiveMatId = matId || materials[0]?.id || ""
+  const totalBomCost = bomItems.reduce((acc, b) => {
+    const mat = materials.find((m) => m.id === b.material_id)
+    return acc + (mat ? Math.round(Number(b.qty_required) * mat.unit_cost_cents) : 0)
+  }, 0)
 
   const add = async () => {
-    if (!matId) return
-    const supabase = createClient()
-    const { error } = await supabase.from("ros_bom_items").upsert(
-      { product_id: product.id, material_id: matId, qty_required: Number.parseFloat(qty.replace(",", ".")) || 1 },
-      { onConflict: "product_id,material_id" },
-    )
-    if (error) return toast.error(error.message)
-    toast.success("Materiale aggiunto")
-    onChanged()
+    if (!effectiveMatId) return
+    setBusy(true)
+    try {
+      const supabase = createClient()
+      const { error } = await supabase.from("ros_bom_items").upsert(
+        { product_id: product.id, material_id: effectiveMatId, qty_required: Math.max(0.01, Number.parseFloat(qty.replace(",", ".")) || 1) },
+        { onConflict: "product_id,material_id" },
+      )
+      if (error) throw new Error(error.message)
+      toast.success("Materiale aggiunto")
+      onChanged()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Errore")
+    } finally {
+      setBusy(false)
+    }
   }
 
   const remove = async (id: string) => {
-    const supabase = createClient()
-    const { error } = await supabase.from("ros_bom_items").delete().eq("id", id)
-    if (error) return toast.error(error.message)
-    onChanged()
+    setBusy(true)
+    try {
+      const supabase = createClient()
+      const { error } = await supabase.from("ros_bom_items").delete().eq("id", id)
+      if (error) throw new Error(error.message)
+      onChanged()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Errore")
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-xl">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">Lista Materiali — {product.name} <InfoTip term="lista_materiali" /></DialogTitle>
+          <DialogTitle className="flex items-center gap-2">
+            Lista Materiali — {product.name} <InfoTip term="lista_materiali" />
+          </DialogTitle>
           <DialogDescription>Questi pezzi si scalano automaticamente quando avvii un ordine di questo prodotto.</DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
@@ -794,30 +1181,49 @@ function BomModal({
             <div className="divide-y divide-border/60 rounded-xl border border-border">
               {bomItems.map((b) => {
                 const mat = materials.find((m) => m.id === b.material_id)
+                const lineCost = mat ? Math.round(Number(b.qty_required) * mat.unit_cost_cents) : 0
                 return (
                   <div key={b.id} className="flex items-center justify-between px-3 py-2 text-sm">
-                    <span>{mat?.name ?? b.material_id}</span>
-                    <div className="flex items-center gap-2">
-                      <Badge variant="gold">{b.qty_required} {mat?.unit ?? "pz"}</Badge>
-                      <Button variant="ghost" size="icon-sm" onClick={() => remove(b.id)}>
+                    <span className="truncate">{mat?.name ?? b.material_id}</span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="font-mono text-xs text-muted-foreground tabular-nums">{formatEur(lineCost)}</span>
+                      <Badge variant="gold">
+                        {b.qty_required} {mat?.unit ?? "pz"}
+                      </Badge>
+                      <Button variant="ghost" size="icon-sm" disabled={busy} onClick={() => remove(b.id)}>
                         <Trash2 className="size-3.5 text-crimson" />
                       </Button>
                     </div>
                   </div>
                 )
               })}
+              <div className="flex items-center justify-between bg-secondary/40 px-3 py-2 text-xs font-semibold">
+                <span>Costo totale materiali (BOM)</span>
+                <span className="font-mono text-gold tabular-nums">{formatEur(totalBomCost)}</span>
+              </div>
             </div>
           )}
 
           <div className="grid grid-cols-12 items-end gap-2 pt-2">
             <div className="col-span-7 space-y-1">
               <Label>Aggiungi pezzo</Label>
-              <NativeSelect value={matId} onChange={(e) => setMatId(e.target.value)}>
-                {materials.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.stock_qty} {m.unit})</option>)}
+              <NativeSelect value={effectiveMatId} onChange={(e) => setMatId(e.target.value)}>
+                {materials.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.stock_qty} {m.unit})
+                  </option>
+                ))}
               </NativeSelect>
             </div>
-            <div className="col-span-3 space-y-1"><Label>Quantità</Label><Input value={qty} onChange={(e) => setQty(e.target.value)} inputMode="decimal" /></div>
-            <div className="col-span-2"><Button variant="brand" className="w-full" onClick={add}>+</Button></div>
+            <div className="col-span-3 space-y-1">
+              <Label>Quantità</Label>
+              <Input value={qty} onChange={(e) => setQty(e.target.value)} inputMode="decimal" />
+            </div>
+            <div className="col-span-2">
+              <Button variant="brand" className="w-full" disabled={busy || !effectiveMatId} onClick={add}>
+                +
+              </Button>
+            </div>
           </div>
         </div>
       </DialogContent>

@@ -1,7 +1,7 @@
 "use client"
 
 import { useQueryClient } from "@tanstack/react-query"
-import { CheckCircle2, Copy, ExternalLink, MessageSquare, Pencil, Plus, Store, Trash2, Users } from "lucide-react"
+import { AlertTriangle, CheckCircle2, Copy, ExternalLink, MessageSquare, Pencil, Plus, Search, Store, Trash2, Users } from "lucide-react"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 
@@ -18,20 +18,24 @@ import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
-import { computeTargetPriceForNetMargin } from "@/features/inventory/engine/bom"
+import { checkBrandCompliance } from "@/config/retroavia-presets"
+import { computeProductUnitCost, computeTargetPriceForNetMargin } from "@/features/inventory/engine/bom"
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
 import {
+  useRosBomItems,
   useRosCustomers,
+  useRosMaterials,
+  useRosOrderItems,
   useRosOrders,
   useRosProducts,
   useRosSettings,
   useRosTemplates,
 } from "@/lib/data/workspace-queries"
-import { formatEur, parseEurToCents } from "@/lib/format"
+import { centsToInput, formatEur, parseEurToCents } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
 import { safeExternalUrl } from "@/lib/utils"
-import { parseChannels, type RosCustomer, type RosTemplate, type TemplateKind } from "@/types/domain"
+import { parseChannels, type ChannelConfig, type RosCustomer, type RosTemplate, type TemplateKind } from "@/types/domain"
 
 export function ChannelsView() {
   const queryClient = useQueryClient()
@@ -39,20 +43,36 @@ export function ChannelsView() {
 
   const settingsQ = useRosSettings()
   const ordersQ = useRosOrders()
+  const orderItemsQ = useRosOrderItems()
   const customersQ = useRosCustomers()
   const productsQ = useRosProducts()
+  const bomQ = useRosBomItems()
+  const materialsQ = useRosMaterials()
   const templatesQ = useRosTemplates()
 
-  const channels = parseChannels(settingsQ.data?.default_channels)
+  const settings = settingsQ.data ?? {
+    electricity_cost_per_kwh_cents: 28,
+    printer_wattage: 120,
+    filament_cost_per_kg_cents: 2000,
+    default_channels: [],
+  }
+  const channels = parseChannels(settings.default_channels)
+  const channelLabelMap = useMemo(() => new Map(channels.map((c) => [c.id, c.label])), [channels])
   const orders = ordersQ.data ?? []
+  const orderItems = orderItemsQ.data ?? []
   const customers = customersQ.data ?? []
   const products = productsQ.data ?? []
+  const bomItems = bomQ.data ?? []
+  const materials = materialsQ.data ?? []
   const templates = templatesQ.data ?? []
 
   const [tplOpen, setTplOpen] = useState(false)
+  const [editTpl, setEditTpl] = useState<RosTemplate | null>(null)
   const [custOpen, setCustOpen] = useState(false)
   const [editCust, setEditCust] = useState<RosCustomer | null>(null)
+  const [custSearch, setCustSearch] = useState("")
   const [selectedChannelId, setSelectedChannelId] = useState("ebay")
+  const [calcProductId, setCalcProductId] = useState("")
   const [targetNet, setTargetNet] = useState("20,00")
   const [estCost, setEstCost] = useState("15,00")
   const [varName, setVarName] = useState("Marco")
@@ -74,11 +94,37 @@ export function ChannelsView() {
     })
   }, [orders])
 
-  const renderTemplate = (body: string) =>
-    body
-      .replaceAll("{nome}", varName || "ciao")
-      .replaceAll("{prodotto}", varProd || "Casio Custom")
-      .replaceAll("{prezzo}", varPrice.includes("€") ? varPrice : `${varPrice} €`)
+  const filteredCustomers = useMemo(() => {
+    const q = custSearch.trim().toLowerCase()
+    if (!q) return customers
+    return customers.filter((c) => `${c.name} ${c.handle} ${c.contact_info} ${c.preferences} ${c.channel}`.toLowerCase().includes(q))
+  }, [customers, custSearch])
+
+  const followupTemplate = useMemo(
+    () =>
+      templates.find((t) => t.kind === "dm" && t.title.toLowerCase().includes("follow")) ??
+      templates.find((t) => t.kind === "dm") ??
+      null,
+    [templates],
+  )
+
+  const renderTemplate = (body: string, nameOverride?: string, prodOverride?: string, priceOverride?: string) => {
+    const p = priceOverride ?? varPrice
+    return body
+      .replaceAll("{nome}", nameOverride || varName || "ciao")
+      .replaceAll("{prodotto}", prodOverride || varProd || "Casio Custom")
+      .replaceAll("{prezzo}", p.includes("€") ? p : `${p} €`)
+  }
+
+  const copyFollowupDm = async (orderId: string, customerName: string) => {
+    const firstItem = orderItems.find((i) => i.order_id === orderId)
+    const prodName = firstItem?.product_name_snapshot ?? "Casio Custom"
+    const baseBody =
+      followupTemplate?.body ??
+      "Ciao {nome}, vedo che il pacco con il tuo {prodotto} è arrivato! Tutto perfetto? Se ti fa piacere una foto o un feedback veloce mi aiuta tantissimo!"
+    await navigator.clipboard.writeText(renderTemplate(baseBody, customerName, prodName))
+    toast.success("DM Follow-up compilato e copiato!")
+  }
 
   const markFollowupDone = async (orderId: string) => {
     const supabase = createClient()
@@ -100,7 +146,14 @@ export function ChannelsView() {
     void queryClient.invalidateQueries()
   }
 
-  const selCh = channels.find((c) => c.id === selectedChannelId) ?? { id: "ebay", label: "eBay", feePct: 11.5, fixedFeeCents: 35, publicApproved: true, url: "" }
+  const selCh = channels.find((c) => c.id === selectedChannelId) ?? {
+    id: "ebay",
+    label: "eBay",
+    feePct: 11.5,
+    fixedFeeCents: 35,
+    publicApproved: true,
+    url: "",
+  }
   const suggestedPriceCents = computeTargetPriceForNetMargin(parseEurToCents(targetNet), parseEurToCents(estCost), 0, selCh)
 
   if (customersQ.isLoading || settingsQ.isLoading) return <LoadingSkeleton rows={4} />
@@ -113,10 +166,24 @@ export function ChannelsView() {
         description="Vedi dove arrivano più richieste, calcola il prezzo per non rimetterci sulle commissioni e tieni pronte le risposte veloci per i messaggi."
         actions={
           <>
-            <Button variant="secondary" size="sm" onClick={() => { setEditCust(null); setCustOpen(true) }}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setEditCust(null)
+                setCustOpen(true)
+              }}
+            >
               <Plus className="size-3.5" /> Contatto
             </Button>
-            <Button variant="brand" size="sm" onClick={() => setTplOpen(true)}>
+            <Button
+              variant="brand"
+              size="sm"
+              onClick={() => {
+                setEditTpl(null)
+                setTplOpen(true)
+              }}
+            >
               <Plus className="size-3.5" /> Risposta / Annuncio
             </Button>
           </>
@@ -148,7 +215,9 @@ export function ChannelsView() {
                   </p>
                   {url && (
                     <Button asChild variant="outline" size="sm" className="mt-1">
-                      <a href={url} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-3.5" /> Apri profilo</a>
+                      <a href={url} target="_blank" rel="noopener noreferrer">
+                        <ExternalLink className="size-3.5" /> Apri profilo
+                      </a>
                     </Button>
                   )}
                 </GlassCard>
@@ -160,15 +229,49 @@ export function ChannelsView() {
             <h2 className="flex items-center gap-2 font-display text-base font-semibold">
               Prezzo consigliato (senza rimetterci sulle commissioni) <InfoTip term="commissione" />
             </h2>
+            {products.length > 0 && (
+              <div className="max-w-sm space-y-1">
+                <Label>Carica costo reale da prodotto (BOM + 3D)</Label>
+                <NativeSelect
+                  value={calcProductId}
+                  onChange={(e) => {
+                    const id = e.target.value
+                    setCalcProductId(id)
+                    const prod = products.find((p) => p.id === id)
+                    if (prod) {
+                      const cost = computeProductUnitCost(prod, bomItems, materials, settings)
+                      setEstCost(centsToInput(cost.totalUnitCostCents))
+                    }
+                  }}
+                >
+                  <option value="">Inserisci costo a mano</option>
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
             <div className="grid gap-3 sm:grid-cols-4">
               <div className="space-y-1">
                 <Label>Piattaforma</Label>
                 <NativeSelect value={selectedChannelId} onChange={(e) => setSelectedChannelId(e.target.value)}>
-                  {channels.map((c) => <option key={c.id} value={c.id}>{c.label} ({c.feePct}%)</option>)}
+                  {channels.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label} ({c.feePct}%)
+                    </option>
+                  ))}
                 </NativeSelect>
               </div>
-              <div className="space-y-1"><Label>Costo totale €</Label><Input value={estCost} onChange={(e) => setEstCost(e.target.value)} inputMode="decimal" /></div>
-              <div className="space-y-1"><Label>Vuoi tenere €</Label><Input value={targetNet} onChange={(e) => setTargetNet(e.target.value)} inputMode="decimal" /></div>
+              <div className="space-y-1">
+                <Label>Costo totale €</Label>
+                <Input value={estCost} onChange={(e) => setEstCost(e.target.value)} inputMode="decimal" />
+              </div>
+              <div className="space-y-1">
+                <Label>Vuoi tenere €</Label>
+                <Input value={targetNet} onChange={(e) => setTargetNet(e.target.value)} inputMode="decimal" />
+              </div>
               <div className="surface-inset flex flex-col justify-center rounded-xl px-3 py-2 text-center">
                 <span className="text-[10px] uppercase text-muted-foreground">Prezzo minimo</span>
                 <span className="font-mono text-lg font-bold text-gold tabular-nums">{formatEur(suggestedPriceCents)}</span>
@@ -179,15 +282,23 @@ export function ChannelsView() {
 
         <TabsContent value="templates" className="space-y-4">
           <GlassCard className="grid gap-3 p-4 sm:grid-cols-3">
-            <div className="space-y-1"><Label>Nome persona</Label><Input value={varName} onChange={(e) => setVarName(e.target.value)} /></div>
+            <div className="space-y-1">
+              <Label>Nome persona</Label>
+              <Input value={varName} onChange={(e) => setVarName(e.target.value)} />
+            </div>
             <div className="space-y-1">
               <Label>Prodotto</Label>
               <Input value={varProd} onChange={(e) => setVarProd(e.target.value)} list="ros-prod-list" />
               <datalist id="ros-prod-list">
-                {products.map((p) => <option key={p.id} value={p.name} />)}
+                {products.map((p) => (
+                  <option key={p.id} value={p.name} />
+                ))}
               </datalist>
             </div>
-            <div className="space-y-1"><Label>Prezzo</Label><Input value={varPrice} onChange={(e) => setVarPrice(e.target.value)} /></div>
+            <div className="space-y-1">
+              <Label>Prezzo</Label>
+              <Input value={varPrice} onChange={(e) => setVarPrice(e.target.value)} />
+            </div>
           </GlassCard>
 
           {templates.length === 0 ? (
@@ -196,20 +307,49 @@ export function ChannelsView() {
             <div className="grid gap-3 md:grid-cols-2">
               {templates.map((t) => {
                 const rendered = renderTemplate(t.body)
+                const warnings = checkBrandCompliance(`${t.title} ${t.body}`)
                 return (
                   <GlassCard key={t.id} className="space-y-3 p-4">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="flex items-center gap-1.5">
                           <Badge variant={t.kind === "dm" ? "cyan" : "gold"}>{t.kind === "dm" ? "Messaggio DM" : "Annuncio"}</Badge>
-                          <Badge variant="outline">{t.channel}</Badge>
+                          <Badge variant="outline">{channelLabelMap.get(t.channel) ?? t.channel}</Badge>
                         </div>
                         <h3 className="mt-1 font-display text-sm font-semibold">{t.title}</h3>
                       </div>
-                      <Button variant="ghost" size="icon-sm" onClick={() => removeTemplate(t)} title="Sposta nel cestino"><Trash2 className="size-3.5 text-crimson" /></Button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => {
+                            setEditTpl(t)
+                            setTplOpen(true)
+                          }}
+                          title="Modifica"
+                        >
+                          <Pencil className="size-3.5" />
+                        </Button>
+                        <Button variant="ghost" size="icon-sm" onClick={() => removeTemplate(t)} title="Sposta nel cestino">
+                          <Trash2 className="size-3.5 text-crimson" />
+                        </Button>
+                      </div>
                     </div>
+                    {warnings.length > 0 && (
+                      <div className="flex items-start gap-1.5 rounded-lg border border-crimson/35 bg-crimson/10 p-2 text-[11px] text-crimson">
+                        <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                        <span>{warnings.join(" ")}</span>
+                      </div>
+                    )}
                     <p className="surface-inset whitespace-pre-wrap rounded-xl p-3 text-xs text-muted-foreground">{rendered}</p>
-                    <Button variant="brand" size="sm" onClick={() => { void navigator.clipboard.writeText(rendered); toast.success("Testo compilato copiato!") }}>
+                    <Button
+                      variant="brand"
+                      size="sm"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(rendered)
+                        toast.success("Testo compilato copiato!")
+                      }}
+                    >
                       <Copy className="size-3.5" /> Copia compilato
                     </Button>
                   </GlassCard>
@@ -228,22 +368,49 @@ export function ChannelsView() {
               {followups.map((o) => {
                 const cust = customers.find((c) => c.id === o.customer_id)
                 return (
-                  <div key={o.id} className="flex items-center justify-between gap-2 border-t border-border/50 pt-2 text-xs">
-                    <span>{o.order_code} · {cust?.name ?? "Contatto"}</span>
-                    <Button variant="secondary" size="sm" onClick={() => markFollowupDone(o.id)}>
-                      <CheckCircle2 className="size-3.5" /> Fatto
-                    </Button>
+                  <div key={o.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2 text-xs">
+                    <span>
+                      {o.order_code} · {cust?.name ?? "Contatto"}
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button variant="brand" size="sm" onClick={() => void copyFollowupDm(o.id, cust?.name ?? "")}>
+                        <Copy className="size-3.5" /> Copia DM Follow-up
+                      </Button>
+                      <Button variant="secondary" size="sm" onClick={() => markFollowupDone(o.id)}>
+                        <CheckCircle2 className="size-3.5" /> Fatto
+                      </Button>
+                    </div>
                   </div>
                 )
               })}
             </GlassCard>
           )}
 
-          {customers.length === 0 ? (
-            <EmptyState icon={Users} title="Rubrica vuota" description="Le persone vengono aggiunte da sole quando registri un ordine oppure puoi aggiungerle qui." />
+          {customers.length > 0 && (
+            <div className="relative max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
+              <Input
+                value={custSearch}
+                onChange={(e) => setCustSearch(e.target.value)}
+                placeholder="Cerca nome, @handle, recapito, tema..."
+                className="pl-9"
+              />
+            </div>
+          )}
+
+          {filteredCustomers.length === 0 ? (
+            <EmptyState
+              icon={Users}
+              title={customers.length === 0 ? "Rubrica vuota" : "Nessun contatto trovato"}
+              description={
+                customers.length === 0
+                  ? "Le persone vengono aggiunte da sole quando registri un ordine oppure puoi aggiungerle qui."
+                  : "Prova a cambiare la parola cercata."
+              }
+            />
           ) : (
             <div className="grid gap-3 md:grid-cols-2">
-              {customers.map((c) => {
+              {filteredCustomers.map((c) => {
                 const cOrders = orders.filter((o) => o.customer_id === c.id && o.status !== "cancelled")
                 const spent = cOrders.reduce((a, o) => a + Number(o.subtotal_cents), 0)
                 return (
@@ -252,16 +419,28 @@ export function ChannelsView() {
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="truncate font-medium">{c.name}</p>
                         {cOrders.length >= 2 && <Badge variant="gold">Torna spesso</Badge>}
-                        <Badge variant="outline">{c.channel}</Badge>
+                        <Badge variant="outline">{channelLabelMap.get(c.channel) ?? c.channel}</Badge>
                       </div>
-                      <p className="truncate text-xs text-muted-foreground">{c.handle || c.contact_info || "Nessun recapito"}{c.preferences ? ` · Ama: ${c.preferences}` : ""}</p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {c.handle || c.contact_info || "Nessun recapito"}
+                        {c.preferences ? ` · Ama: ${c.preferences}` : ""}
+                      </p>
+                      {c.notes && <p className="truncate text-[11px] text-muted-foreground/80">{c.notes}</p>}
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <div className="text-right">
                         <p className="font-mono text-sm font-bold text-gold tabular-nums">{formatEur(spent)}</p>
                         <p className="text-[11px] text-muted-foreground">{cOrders.length} ordini</p>
                       </div>
-                      <Button variant="ghost" size="icon-sm" onClick={() => { setEditCust(c); setCustOpen(true) }} title="Modifica">
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => {
+                          setEditCust(c)
+                          setCustOpen(true)
+                        }}
+                        title="Modifica"
+                      >
                         <Pencil className="size-3.5" />
                       </Button>
                       <Button variant="ghost" size="icon-sm" onClick={() => removeCustomer(c)} title="Sposta nel cestino">
@@ -276,12 +455,29 @@ export function ChannelsView() {
         </TabsContent>
       </Tabs>
 
-      <NewTemplateModal open={tplOpen} onOpenChange={setTplOpen} onSaved={() => void queryClient.invalidateQueries({ queryKey: ["ros", "templates"] })} />
+      <TemplateModal
+        key={editTpl ? editTpl.id : tplOpen ? "new-tpl" : "closed-tpl"}
+        open={tplOpen}
+        template={editTpl}
+        channels={channels}
+        onOpenChange={(o) => {
+          setTplOpen(o)
+          if (!o) setEditTpl(null)
+        }}
+        onSaved={(msg, act) => {
+          notifyWithUndo(msg, act)
+          void queryClient.invalidateQueries({ queryKey: ["ros", "templates"] })
+        }}
+      />
       <CustomerModal
         key={editCust ? editCust.id : custOpen ? "new-cust" : "closed-cust"}
         open={custOpen}
         customer={editCust}
-        onOpenChange={(o) => { setCustOpen(o); if (!o) setEditCust(null) }}
+        channels={channels}
+        onOpenChange={(o) => {
+          setCustOpen(o)
+          if (!o) setEditCust(null)
+        }}
         onSaved={(msg, act) => {
           notifyWithUndo(msg, act)
           void queryClient.invalidateQueries({ queryKey: ["ros", "customers"] })
@@ -294,11 +490,13 @@ export function ChannelsView() {
 function CustomerModal({
   open,
   customer,
+  channels,
   onOpenChange,
   onSaved,
 }: {
   open: boolean
   customer: RosCustomer | null
+  channels: ChannelConfig[]
   onOpenChange: (o: boolean) => void
   onSaved: (msg: string, act: Awaited<ReturnType<typeof logActivity>>) => void
 }) {
@@ -307,49 +505,108 @@ function CustomerModal({
   const [channel, setChannel] = useState(customer?.channel ?? "ig_dm")
   const [contact, setContact] = useState(customer?.contact_info ?? "")
   const [prefs, setPrefs] = useState(customer?.preferences ?? "")
+  const [notes, setNotes] = useState(customer?.notes ?? "")
+  const [busy, setBusy] = useState(false)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
-        <DialogHeader><DialogTitle>{customer ? "Modifica Contatto" : "Nuovo Contatto"}</DialogTitle></DialogHeader>
+        <DialogHeader>
+          <DialogTitle>{customer ? "Modifica Contatto" : "Nuovo Contatto"}</DialogTitle>
+        </DialogHeader>
         <form
           className="space-y-3"
           onSubmit={async (e) => {
             e.preventDefault()
-            const supabase = createClient()
-            const payload = { name: name.trim(), handle: handle.trim(), channel, contact_info: contact.trim(), preferences: prefs.trim() }
-            if (customer) {
-              const { error } = await supabase.from("ros_customers").update(payload).eq("id", customer.id)
-              if (error) return toast.error(error.message)
-              const act = await logActivity({
-                entityType: "ros_customers",
-                entityId: customer.id,
-                action: "update",
-                summary: `Modificato contatto: ${payload.name}`,
-                beforeData: { name: customer.name, handle: customer.handle, channel: customer.channel, contact_info: customer.contact_info, preferences: customer.preferences },
-              })
-              onSaved("Contatto aggiornato", act)
-            } else {
-              const { data, error } = await supabase.from("ros_customers").insert(payload).select("id").single()
-              if (error || !data) return toast.error(error?.message ?? "Errore")
-              const act = await logActivity({ entityType: "ros_customers", entityId: data.id, action: "create", summary: `Nuovo contatto: ${payload.name}` })
-              onSaved("Contatto salvato", act)
+            setBusy(true)
+            try {
+              const supabase = createClient()
+              const payload = {
+                name: name.trim(),
+                handle: handle.trim(),
+                channel,
+                contact_info: contact.trim(),
+                preferences: prefs.trim(),
+                notes: notes.trim(),
+              }
+              if (customer) {
+                const { error } = await supabase.from("ros_customers").update(payload).eq("id", customer.id)
+                if (error) throw new Error(error.message)
+                const act = await logActivity({
+                  entityType: "ros_customers",
+                  entityId: customer.id,
+                  action: "update",
+                  summary: `Modificato contatto: ${payload.name}`,
+                  beforeData: {
+                    name: customer.name,
+                    handle: customer.handle,
+                    channel: customer.channel,
+                    contact_info: customer.contact_info,
+                    preferences: customer.preferences,
+                    notes: customer.notes,
+                  },
+                })
+                onSaved("Contatto aggiornato", act)
+              } else {
+                const { data, error } = await supabase.from("ros_customers").insert(payload).select("id").single()
+                if (error || !data) throw new Error(error?.message ?? "Errore")
+                const act = await logActivity({
+                  entityType: "ros_customers",
+                  entityId: data.id,
+                  action: "create",
+                  summary: `Nuovo contatto: ${payload.name}`,
+                })
+                onSaved("Contatto salvato", act)
+              }
+              onOpenChange(false)
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Errore")
+            } finally {
+              setBusy(false)
             }
-            onOpenChange(false)
           }}
         >
           <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1"><Label>Nome</Label><Input required value={name} onChange={(e) => setName(e.target.value)} /></div>
-            <div className="space-y-1"><Label>Profilo (@)</Label><Input value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@utente" /></div>
+            <div className="space-y-1">
+              <Label>Nome</Label>
+              <Input required value={name} onChange={(e) => setName(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label>Profilo (@)</Label>
+              <Input value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@utente" />
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1"><Label>Canale</Label><Input value={channel} onChange={(e) => setChannel(e.target.value)} /></div>
-            <div className="space-y-1"><Label>Contatto (email/tel)</Label><Input value={contact} onChange={(e) => setContact(e.target.value)} /></div>
+            <div className="space-y-1">
+              <Label>Canale</Label>
+              <NativeSelect value={channel} onChange={(e) => setChannel(e.target.value)}>
+                {channels.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1">
+              <Label>Contatto (email/tel)</Label>
+              <Input value={contact} onChange={(e) => setContact(e.target.value)} />
+            </div>
           </div>
-          <div className="space-y-1"><Label>Temi preferiti</Label><Input value={prefs} onChange={(e) => setPrefs(e.target.value)} placeholder="Es. Pokemon, Zelda, Batman" /></div>
+          <div className="space-y-1">
+            <Label>Temi preferiti</Label>
+            <Input value={prefs} onChange={(e) => setPrefs(e.target.value)} placeholder="Es. Pokemon, Zelda, Batman" />
+          </div>
+          <div className="space-y-1">
+            <Label>Note (opzionale)</Label>
+            <Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Taglie cinturino, preferenze spedizione..." />
+          </div>
           <DialogFooter>
-            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>Annulla</Button>
-            <Button type="submit" variant="brand">Salva</Button>
+            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
+              Annulla
+            </Button>
+            <Button type="submit" variant="brand" disabled={busy}>
+              {busy ? "Salvataggio..." : "Salva"}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -357,30 +614,79 @@ function CustomerModal({
   )
 }
 
-function NewTemplateModal({ open, onOpenChange, onSaved }: { open: boolean; onOpenChange: (o: boolean) => void; onSaved: () => void }) {
-  const [kind, setKind] = useState<TemplateKind>("dm")
-  const [channel, setChannel] = useState("ig_dm")
-  const [title, setTitle] = useState("")
-  const [body, setBody] = useState("")
+function TemplateModal({
+  open,
+  template,
+  channels,
+  onOpenChange,
+  onSaved,
+}: {
+  open: boolean
+  template: RosTemplate | null
+  channels: ChannelConfig[]
+  onOpenChange: (o: boolean) => void
+  onSaved: (msg: string, act: Awaited<ReturnType<typeof logActivity>>) => void
+}) {
+  const [kind, setKind] = useState<TemplateKind>((template?.kind as TemplateKind) ?? "dm")
+  const [channel, setChannel] = useState(template?.channel ?? "ig_dm")
+  const [title, setTitle] = useState(template?.title ?? "")
+  const [body, setBody] = useState(template?.body ?? "")
+  const [busy, setBusy] = useState(false)
+
+  const liveWarnings = checkBrandCompliance(`${title} ${body}`)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
-        <DialogHeader><DialogTitle>Nuova Risposta o Annuncio</DialogTitle></DialogHeader>
+        <DialogHeader>
+          <DialogTitle>{template ? "Modifica Risposta o Annuncio" : "Nuova Risposta o Annuncio"}</DialogTitle>
+        </DialogHeader>
         <form
           className="space-y-3"
           onSubmit={async (e) => {
             e.preventDefault()
-            const supabase = createClient()
-            const { error } = await supabase.from("ros_templates").insert({ kind, channel, title: title.trim(), body: body.trim() })
-            if (error) return toast.error(error.message)
-            toast.success("Salvato")
-            setTitle("")
-            setBody("")
-            onSaved()
-            onOpenChange(false)
+            setBusy(true)
+            try {
+              const supabase = createClient()
+              const payload = { kind, channel, title: title.trim(), body: body.trim() }
+              let act: Awaited<ReturnType<typeof logActivity>> = null
+              if (template) {
+                const { error } = await supabase.from("ros_templates").update(payload).eq("id", template.id)
+                if (error) throw new Error(error.message)
+                act = await logActivity({
+                  entityType: "ros_templates",
+                  entityId: template.id,
+                  action: "update",
+                  summary: `Modificato template: ${payload.title}`,
+                  beforeData: { kind: template.kind, channel: template.channel, title: template.title, body: template.body },
+                })
+              } else {
+                const { data, error } = await supabase.from("ros_templates").insert(payload).select("id").single()
+                if (error) throw new Error(error.message)
+                if (data) {
+                  act = await logActivity({
+                    entityType: "ros_templates",
+                    entityId: data.id,
+                    action: "create",
+                    summary: `Nuovo template: ${payload.title}`,
+                  })
+                }
+              }
+              onSaved(template ? "Risposta aggiornata" : "Risposta salvata", act)
+              onOpenChange(false)
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Errore")
+            } finally {
+              setBusy(false)
+            }
           }}
         >
+          {liveWarnings.length > 0 && (
+            <div className="flex items-start gap-2 rounded-xl border border-crimson/40 bg-crimson/10 p-3 text-xs text-crimson">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>{liveWarnings.join(" ")}</span>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <Label>Tipo</Label>
@@ -389,13 +695,32 @@ function NewTemplateModal({ open, onOpenChange, onSaved }: { open: boolean; onOp
                 <option value="listing">Annuncio Piattaforma</option>
               </NativeSelect>
             </div>
-            <div className="space-y-1"><Label>Canale</Label><Input value={channel} onChange={(e) => setChannel(e.target.value)} /></div>
+            <div className="space-y-1">
+              <Label>Canale</Label>
+              <NativeSelect value={channel} onChange={(e) => setChannel(e.target.value)}>
+                {channels.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
           </div>
-          <div className="space-y-1"><Label>Titolo</Label><Input required value={title} onChange={(e) => setTitle(e.target.value)} /></div>
-          <div className="space-y-1"><Label>Testo (puoi usare {"{nome}"}, {"{prodotto}"}, {"{prezzo}"})</Label><Textarea rows={5} required value={body} onChange={(e) => setBody(e.target.value)} /></div>
+          <div className="space-y-1">
+            <Label>Titolo</Label>
+            <Input required value={title} onChange={(e) => setTitle(e.target.value)} />
+          </div>
+          <div className="space-y-1">
+            <Label>Testo (puoi usare {"{nome}"}, {"{prodotto}"}, {"{prezzo}"})</Label>
+            <Textarea rows={5} required value={body} onChange={(e) => setBody(e.target.value)} />
+          </div>
           <DialogFooter>
-            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>Annulla</Button>
-            <Button type="submit" variant="brand">Salva</Button>
+            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
+              Annulla
+            </Button>
+            <Button type="submit" variant="brand" disabled={busy}>
+              {busy ? "Salvataggio..." : "Salva"}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

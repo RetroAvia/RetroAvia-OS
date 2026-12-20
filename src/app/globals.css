@@ -182,6 +182,10 @@
     font-family: var(--font-display);
     letter-spacing: -0.02em;
   }
+  ::selection {
+    background: rgba(242, 188, 82, 0.28);
+    color: var(--foreground);
+  }
 }
 
 /* ---------- Ambient Obsidian Backdrop ---------- */
@@ -260,6 +264,7 @@
 .hover-lift:hover {
   transform: translateY(-1px);
   border-color: color-mix(in srgb, var(--ra-gold) 36%, var(--border));
+  box-shadow: var(--shadow-raised);
 }
 
 @media (prefers-reduced-motion: reduce) {

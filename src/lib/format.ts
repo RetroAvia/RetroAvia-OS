@@ -123,3 +123,12 @@ export function daysSince(iso: string | null | undefined): number {
   if (Number.isNaN(d.getTime())) return 0
   return Math.max(0, Math.floor((Date.now() - d.getTime()) / 86_400_000))
 }
+
+const ORDER_CODE_CHARS = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+
+export function generateOrderCode(now: Date = new Date()): string {
+  const year = now.getFullYear()
+  const tsTail = String(now.getTime()).slice(-4)
+  const suffix = ORDER_CODE_CHARS[Math.floor(Math.random() * ORDER_CODE_CHARS.length)] ?? "A"
+  return `RA-${year}-${tsTail}${suffix}`
+}

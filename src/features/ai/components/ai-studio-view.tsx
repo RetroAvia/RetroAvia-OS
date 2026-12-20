@@ -1,7 +1,7 @@
 "use client"
 
-import { useQueryClient } from "@tanstack/react-query"
-import { ArrowDownToLine, Bot, CheckCircle2, Copy, Sparkles, Wand2 } from "lucide-react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { ArrowDownToLine, Bot, CheckCircle2, Copy, ExternalLink, Sparkles, Wand2 } from "lucide-react"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 import { z } from "zod"
@@ -37,6 +37,7 @@ import {
   useRosTransactions,
   useSitePulse,
 } from "@/lib/data/workspace-queries"
+import { formatEur, formatInt } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
 import type { SocialPlatform } from "@/types/domain"
 
@@ -116,6 +117,20 @@ export function AiStudioView() {
   const metricsQ = useRosContentMetrics()
   const txQ = useRosTransactions()
   const pulseQ = useSitePulse(30)
+
+  const aiStatusQ = useQuery({
+    queryKey: ["ros", "ai-status"],
+    queryFn: async () => {
+      const res = await fetch("/api/ai/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      })
+      if (!res.ok) return { configured: false }
+      return (await res.json()) as { configured?: boolean }
+    },
+    staleTime: 5 * 60_000,
+  })
 
   const [selectedTemplate, setSelectedTemplate] = useState<PromptTemplateId>("weekly_viral_plan")
   const [includeFinance, setIncludeFinance] = useState(true)
@@ -223,23 +238,29 @@ export function AiStudioView() {
           })),
         )
         if (error) throw new Error(error.message)
-        await logActivity({ entityType: "ros_content_items", entityId: "00000000-0000-0000-0000-000000000000", action: "import", summary: `Importati ${payload.items.length} script da Gemini Pro` })
+        await logActivity({
+          entityType: "ros_content_items",
+          entityId: "00000000-0000-0000-0000-000000000000",
+          action: "import",
+          summary: `Importati ${payload.items.length} script da Gemini Pro`,
+        })
         toast.success(`Importati ${payload.items.length} contenuti nel Viral Lab!`)
       } else if (payload.kind === "content_metrics") {
         let imported = 0
         for (const m of payload.items) {
           let target = contentItems.find((c) => c.title.toLowerCase().includes(m.content_title.toLowerCase()))
           if (!target) {
-            const { data: created } = await supabase
+            const { data: created, error: cErr } = await supabase
               .from("ros_content_items")
               .insert({ title: m.content_title, status: "published", published_at: new Date().toISOString() })
               .select("*")
               .single()
+            if (cErr) throw new Error(cErr.message)
             if (created) target = created
           }
           if (!target) continue
           const score = computeViralScore(m)
-          await supabase.from("ros_content_metrics").insert({
+          const { error: mErr } = await supabase.from("ros_content_metrics").insert({
             content_id: target.id,
             platform: m.platform,
             snapshot_label: m.snapshot_label,
@@ -257,12 +278,25 @@ export function AiStudioView() {
             what_worked: m.what_worked,
             what_to_improve: m.what_to_improve,
           })
+          if (mErr) throw new Error(mErr.message)
           imported++
         }
+        await logActivity({
+          entityType: "ros_content_metrics",
+          entityId: "00000000-0000-0000-0000-000000000000",
+          action: "import",
+          summary: `Importate ${imported} metriche Insights da Gemini Pro`,
+        })
         toast.success(`Importate ${imported} metriche Insights!`)
       } else if (payload.kind === "materials_batch") {
         const { error } = await supabase.from("ros_materials").insert(payload.items)
         if (error) throw new Error(error.message)
+        await logActivity({
+          entityType: "ros_materials",
+          entityId: "00000000-0000-0000-0000-000000000000",
+          action: "import",
+          summary: `Importati ${payload.items.length} materiali da Gemini Pro`,
+        })
         toast.success(`Importati ${payload.items.length} materiali in magazzino!`)
       }
       setRawJson("")
@@ -294,6 +328,8 @@ export function AiStudioView() {
   }
 
   if (settingsQ.isLoading) return <LoadingSkeleton rows={5} />
+
+  const apiConfigured = Boolean(aiStatusQ.data?.configured)
 
   return (
     <div className="space-y-6">
@@ -340,11 +376,21 @@ export function AiStudioView() {
           <GlassCard className="space-y-4 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold">
-                <Sparkles className="size-4 text-gold" /> Snapshot Live + Regole Brand inclusi
+                <Sparkles className="size-4 text-gold" /> Snapshot Live + Regole Brand
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {formatInt(generatedPrompt.length)} caratteri
+                </Badge>
               </div>
-              <Button variant="brand" size="sm" onClick={copyPrompt}>
-                <Copy className="size-3.5" /> Copia Prompt 1-Clic
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button asChild variant="outline" size="sm">
+                  <a href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer">
+                    <ExternalLink className="size-3.5" /> Apri Gemini Pro
+                  </a>
+                </Button>
+                <Button variant="brand" size="sm" onClick={copyPrompt}>
+                  <Copy className="size-3.5" /> Copia Prompt 1-Clic
+                </Button>
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-3 text-xs">
@@ -359,7 +405,11 @@ export function AiStudioView() {
                 <Label>Focus su un video specifico (opzionale)</Label>
                 <NativeSelect value={focusContentId} onChange={(e) => setFocusContentId(e.target.value)}>
                   <option value="">Analisi generale di tutti i video</option>
-                  {contentItems.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
+                  {contentItems.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.title}
+                    </option>
+                  ))}
                 </NativeSelect>
               </div>
             )}
@@ -369,11 +419,7 @@ export function AiStudioView() {
               <Input value={customNote} onChange={(e) => setCustomNote(e.target.value)} placeholder="Es. Questa settimana voglio spingere Casio Gengar e custodie 3D..." />
             </div>
 
-            <Textarea
-              readOnly
-              value={generatedPrompt}
-              className="min-h-[340px] font-mono text-[11px] leading-relaxed"
-            />
+            <Textarea readOnly value={generatedPrompt} className="min-h-[340px] font-mono text-[11px] leading-relaxed" />
           </GlassCard>
         </TabsContent>
 
@@ -399,17 +445,51 @@ export function AiStudioView() {
             )}
 
             {parsedPreview?.ok && (
-              <div className="surface-inset flex flex-wrap items-center justify-between gap-3 rounded-xl p-4">
-                <div className="flex items-center gap-2 text-sm">
-                  <CheckCircle2 className="size-4 text-emerald" />
-                  <span>
-                    Validato: <strong>{parsedPreview.data.kind}</strong> ({parsedPreview.data.items.length} elementi pronti)
-                  </span>
+              <div className="surface-inset space-y-3 rounded-xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-sm">
+                    <CheckCircle2 className="size-4 text-emerald" />
+                    <span>
+                      Validato: <strong>{parsedPreview.data.kind}</strong> ({parsedPreview.data.items.length} elementi pronti)
+                    </span>
+                  </div>
+                  <Button variant="brand" onClick={executeImport} disabled={importing}>
+                    <ArrowDownToLine className="size-4" />
+                    {importing ? "Importazione..." : "Importa in RetroAvia OS"}
+                  </Button>
                 </div>
-                <Button variant="brand" onClick={executeImport} disabled={importing}>
-                  <ArrowDownToLine className="size-4" />
-                  {importing ? "Importazione..." : "Importa in RetroAvia OS"}
-                </Button>
+
+                <div className="divide-y divide-border/50 rounded-lg border border-border/60 bg-background/40">
+                  {parsedPreview.data.items.slice(0, 8).map((item, idx) => (
+                    <div key={idx} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                      {parsedPreview.data.kind === "content_items" && (
+                        <>
+                          <span className="truncate font-medium">{(item as { title: string }).title}</span>
+                          <Badge variant="gold">{(item as { format: string }).format}</Badge>
+                        </>
+                      )}
+                      {parsedPreview.data.kind === "content_metrics" && (
+                        <>
+                          <span className="truncate font-medium">{(item as { content_title: string }).content_title}</span>
+                          <Badge variant="cyan">{formatInt((item as { views: number }).views)} views</Badge>
+                        </>
+                      )}
+                      {parsedPreview.data.kind === "materials_batch" && (
+                        <>
+                          <span className="truncate font-medium">{(item as { name: string }).name}</span>
+                          <Badge variant="emerald">
+                            {(item as { stock_qty: number }).stock_qty} {(item as { unit: string }).unit} · {formatEur((item as { unit_cost_cents: number }).unit_cost_cents)}
+                          </Badge>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                  {parsedPreview.data.items.length > 8 && (
+                    <p className="px-3 py-1.5 text-center text-[11px] text-muted-foreground">
+                      + altri {parsedPreview.data.items.length - 8} elementi...
+                    </p>
+                  )}
+                </div>
               </div>
             )}
           </GlassCard>
@@ -417,11 +497,20 @@ export function AiStudioView() {
 
         <TabsContent value="free-api">
           <GlassCard className="space-y-4">
-            <div>
-              <h2 className="font-display text-lg font-semibold">Assistente Rapido Interno (Gemini Free API)</h2>
-              <p className="text-xs text-muted-foreground">
-                Funziona direttamente dentro l&apos;app se hai impostato <code>GEMINI_API_KEY</code> (Google AI Studio gratuito) in <code>.env.local</code> o nelle variabili Vercel.
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="font-display text-lg font-semibold">Assistente Rapido Interno (Gemini Free API)</h2>
+                <p className="text-xs text-muted-foreground">
+                  Funziona direttamente dentro l&apos;app se hai impostato <code>GEMINI_API_KEY</code> (Google AI Studio gratuito) in <code>.env.local</code> o nelle variabili Vercel.
+                </p>
+              </div>
+              <Badge variant={apiConfigured ? "emerald" : "warn"}>
+                {aiStatusQ.isLoading
+                  ? "Controllo stato..."
+                  : apiConfigured
+                    ? "Gemini API configurata"
+                    : "API Key non impostata — usa Bridge Gemini Pro"}
+              </Badge>
             </div>
             <form onSubmit={runFreeAi} className="space-y-3">
               <div className="grid gap-3 sm:grid-cols-2">
@@ -443,8 +532,14 @@ export function AiStudioView() {
                   </NativeSelect>
                 </div>
               </div>
-              <div className="space-y-1"><Label>Tema / Video</Label><Input value={freeTopic} onChange={(e) => setFreeTopic(e.target.value)} placeholder="Es. Casio F-91W Gengar + Kit 4 Accessori" /></div>
-              <div className="space-y-1"><Label>Dettagli / Metriche</Label><Textarea rows={3} value={freeContext} onChange={(e) => setFreeContext(e.target.value)} placeholder="Dettagli del pezzo o numeri degli Insights..." /></div>
+              <div className="space-y-1">
+                <Label>Tema / Video</Label>
+                <Input value={freeTopic} onChange={(e) => setFreeTopic(e.target.value)} placeholder="Es. Casio F-91W Gengar + Kit 4 Accessori" />
+              </div>
+              <div className="space-y-1">
+                <Label>Dettagli / Metriche</Label>
+                <Textarea rows={3} value={freeContext} onChange={(e) => setFreeContext(e.target.value)} placeholder="Dettagli del pezzo o numeri degli Insights..." />
+              </div>
               <Button type="submit" variant="brand" disabled={freeBusy}>
                 <Wand2 className="size-4" /> {freeBusy ? "Generazione..." : "Genera"}
               </Button>
@@ -454,7 +549,14 @@ export function AiStudioView() {
               <div className="surface-inset space-y-2 rounded-xl p-4">
                 <div className="flex justify-between">
                   <span className="font-mono text-[11px] uppercase text-gold">Risultato</span>
-                  <Button variant="ghost" size="sm" onClick={() => { void navigator.clipboard.writeText(freeOutput); toast.success("Copiato") }}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(freeOutput)
+                      toast.success("Copiato")
+                    }}
+                  >
                     <Copy className="size-3.5" /> Copia
                   </Button>
                 </div>

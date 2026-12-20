@@ -30,16 +30,16 @@ import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { ALL_NAV_ITEMS } from "@/config/nav"
-import { DEFAULT_CHANNELS } from "@/config/retroavia-presets"
 import { logActivity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
 import { detectCarrier } from "@/features/shipments/engine/carriers"
-import { parseEurToCents, todayIso } from "@/lib/format"
+import { useRosProducts, useRosSettings } from "@/lib/data/workspace-queries"
+import { centsToInput, generateOrderCode, parseEurToCents, todayIso } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
 import { cn } from "@/lib/utils"
 import { useUiStore } from "@/stores/ui-store"
 import { useUndoStore } from "@/stores/undo-store"
-import type { ContentFormat, HookCategory } from "@/types/domain"
+import { parseChannels, type ContentFormat, type HookCategory, type TransactionCategory } from "@/types/domain"
 
 interface CommandItem {
   id: string
@@ -71,6 +71,13 @@ export function CommandPalette() {
 
   const [query, setQuery] = useState("")
   const [index, setIndex] = useState(0)
+
+  useEffect(() => {
+    if (!open) {
+      setQuery("")
+      setIndex(0)
+    }
+  }, [open])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -157,7 +164,10 @@ export function CommandPalette() {
               <input
                 autoFocus
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value)
+                  setIndex(0)
+                }}
                 placeholder="Cerca pagina o lancia azione rapida..."
                 className="w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground/60"
               />
@@ -226,10 +236,17 @@ function QuickActionModal({
   onClose: () => void
   onDone: (msg: string, activity: Awaited<ReturnType<typeof logActivity>>) => void
 }) {
+  const settingsQ = useRosSettings()
+  const productsQ = useRosProducts()
+  const channels = parseChannels(settingsQ.data?.default_channels)
+  const products = productsQ.data ?? []
+
   const [busy, setBusy] = useState(false)
   const [title, setTitle] = useState("")
+  const [productId, setProductId] = useState("")
   const [amount, setAmount] = useState("")
   const [channel, setChannel] = useState("ig_dm")
+  const [expenseCategory, setExpenseCategory] = useState<TransactionCategory>("materials")
   const [customerName, setCustomerName] = useState("")
   const [theme, setTheme] = useState("")
   const [notes, setNotes] = useState("")
@@ -247,17 +264,25 @@ function QuickActionModal({
       const supabase = createClient()
       if (kind === "sale") {
         const cents = parseEurToCents(amount)
-        const orderCode = `RA-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`
+        if (cents <= 0) {
+          toast.error("Inserisci un importo maggiore di 0 €.")
+          return
+        }
+        const orderCode = generateOrderCode()
+        const selectedProd = products.find((p) => p.id === productId)
+        const resolvedName = title.trim() || selectedProd?.name || "Ordine custom RetroAvia"
+
         let customerId: string | null = null
         if (customerName.trim()) {
-          const { data: cust } = await supabase
+          const { data: cust, error: custErr } = await supabase
             .from("ros_customers")
             .insert({ name: customerName.trim(), channel })
             .select("id")
             .single()
+          if (custErr) throw new Error(custErr.message)
           customerId = cust?.id ?? null
         }
-        const ch = DEFAULT_CHANNELS.find((c) => c.id === channel)
+        const ch = channels.find((c) => c.id === channel)
         const feeCents = ch ? Math.round((cents * ch.feePct) / 100) + ch.fixedFeeCents : 0
         const { data: order, error } = await supabase
           .from("ros_orders")
@@ -275,36 +300,45 @@ function QuickActionModal({
           .single()
         if (error || !order) throw new Error(error?.message ?? "Errore creazione ordine")
 
-        await supabase.from("ros_order_items").insert({
+        const { error: itemErr } = await supabase.from("ros_order_items").insert({
           order_id: order.id,
-          product_name_snapshot: title.trim() || "Ordine custom RetroAvia",
+          product_id: selectedProd?.id ?? null,
+          product_name_snapshot: resolvedName,
           qty: 1,
           unit_price_cents: cents,
           custom_theme: theme.trim(),
         })
-        await supabase.from("ros_transactions").insert({
+        if (itemErr) throw new Error(itemErr.message)
+
+        const { error: txErr } = await supabase.from("ros_transactions").insert({
           type: "income",
           category: channel === "kofi" ? "kofi" : "sale",
           amount_cents: cents,
           channel,
           order_id: order.id,
           occurred_on: todayIso(),
-          description: `Vendita ${orderCode}: ${title.trim() || "Ordine custom"}`,
+          description: `Vendita ${orderCode}: ${resolvedName}`,
         })
+        if (txErr) throw new Error(txErr.message)
+
         const act = await logActivity({
           entityType: "ros_orders",
           entityId: order.id,
           action: "create",
-          summary: `Vendita rapida ${orderCode} (${title.trim() || "Ordine custom"})`,
+          summary: `Vendita rapida ${orderCode} (${resolvedName})`,
         })
         onDone(`Vendita ${orderCode} registrata`, act)
       } else if (kind === "expense") {
         const cents = parseEurToCents(amount)
+        if (cents <= 0) {
+          toast.error("Inserisci un importo maggiore di 0 €.")
+          return
+        }
         const { data: tx, error } = await supabase
           .from("ros_transactions")
           .insert({
             type: "expense",
-            category: "materials",
+            category: expenseCategory,
             amount_cents: cents,
             channel,
             occurred_on: todayIso(),
@@ -406,6 +440,32 @@ function QuickActionModal({
           <DialogDescription>{TITLES[kind].desc}</DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="space-y-3">
+          {kind === "sale" && products.length > 0 && (
+            <div className="space-y-1.5">
+              <Label htmlFor="qa-product">Prodotto catalogo (collega scarico automatico pezzi)</Label>
+              <NativeSelect
+                id="qa-product"
+                value={productId}
+                onChange={(e) => {
+                  const id = e.target.value
+                  setProductId(id)
+                  const p = products.find((x) => x.id === id)
+                  if (p) {
+                    setTitle(p.name)
+                    setAmount(centsToInput(p.base_price_cents))
+                  }
+                }}
+              >
+                <option value="">Personalizzato / fuori catalogo</option>
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <Label htmlFor="qa-title">
               {kind === "hook" ? "Testo Hook" : kind === "sale" ? "Prodotto" : kind === "expense" ? "Descrizione" : "Titolo"}
@@ -437,13 +497,28 @@ function QuickActionModal({
               <div className="space-y-1.5">
                 <Label htmlFor="qa-channel">Canale</Label>
                 <NativeSelect id="qa-channel" value={channel} onChange={(e) => setChannel(e.target.value)}>
-                  {DEFAULT_CHANNELS.map((c) => (
+                  {channels.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.label}
                     </option>
                   ))}
                 </NativeSelect>
               </div>
+            </div>
+          )}
+
+          {kind === "expense" && (
+            <div className="space-y-1.5">
+              <Label htmlFor="qa-ecat">Categoria spesa</Label>
+              <NativeSelect id="qa-ecat" value={expenseCategory} onChange={(e) => setExpenseCategory(e.target.value as TransactionCategory)}>
+                <option value="materials">Materiali / Scorte</option>
+                <option value="packaging">Scatole / Kit stampe</option>
+                <option value="shipping">Spedizioni</option>
+                <option value="fees">Commissioni</option>
+                <option value="equipment">Attrezzatura</option>
+                <option value="marketing">Strumenti / Test</option>
+                <option value="other">Altro</option>
+              </NativeSelect>
             </div>
           )}
 

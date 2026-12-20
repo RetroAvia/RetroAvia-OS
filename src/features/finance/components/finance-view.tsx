@@ -1,7 +1,7 @@
 "use client"
 
 import { useQueryClient } from "@tanstack/react-query"
-import { ArrowDownRight, ArrowUpRight, Download, Pencil, PiggyBank, Plus, Scale, Trash2, TrendingUp, Wallet } from "lucide-react"
+import { ArrowDownRight, ArrowUpRight, BarChart3, Download, Pencil, PiggyBank, Plus, Scale, Search, Trash2, TrendingUp, Wallet } from "lucide-react"
 import { useMemo, useState } from "react"
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { toast } from "sonner"
@@ -18,6 +18,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
+import { Textarea } from "@/components/ui/textarea"
 import { computeComplianceStatus } from "@/features/finance/engine/compliance"
 import { buildBudgetAdvice, computeFinanceSummary } from "@/features/finance/engine/finance"
 import { buildSupplierReorderCart } from "@/features/inventory/engine/bom"
@@ -33,7 +34,19 @@ import {
 } from "@/lib/data/workspace-queries"
 import { centsToInput, formatDate, formatEur, parseEurToCents, todayIso } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
-import { parseChannels, type RosTransaction, type TransactionCategory, type TransactionType } from "@/types/domain"
+import { parseChannels, type ChannelConfig, type RosTransaction, type TransactionCategory, type TransactionType } from "@/types/domain"
+
+const TX_CATEGORY_LABELS: Record<TransactionCategory, string> = {
+  sale: "Cessione",
+  kofi: "Ko-fi",
+  materials: "Materiali",
+  packaging: "Scatole/Stampe",
+  shipping: "Spedizioni",
+  fees: "Commissioni",
+  equipment: "Attrezzatura",
+  marketing: "Test/Strumenti",
+  other: "Altro",
+}
 
 export function FinanceView() {
   const queryClient = useQueryClient()
@@ -48,6 +61,11 @@ export function FinanceView() {
   const [open, setOpen] = useState(false)
   const [editTx, setEditTx] = useState<RosTransaction | null>(null)
   const [filterType, setFilterType] = useState<"all" | "income" | "expense">("all")
+  const [filterCat, setFilterCat] = useState<"all" | TransactionCategory>("all")
+  const [txSearch, setTxSearch] = useState("")
+  const [showAllTx, setShowAllTx] = useState(false)
+  const currentYear = new Date().getFullYear()
+  const [complianceYear, setComplianceYear] = useState(currentYear)
 
   const settings = settingsQuery.data ?? {
     initial_cash_cents: 0,
@@ -62,21 +80,40 @@ export function FinanceView() {
     default_channels: [],
   }
   const channels = parseChannels(settings.default_channels)
+  const channelLabelMap = useMemo(() => new Map(channels.map((c) => [c.id, c.label])), [channels])
   const transactions = txQuery.data ?? []
   const orders = ordersQuery.data ?? []
 
+  const availableYears = useMemo(() => {
+    const set = new Set<number>([currentYear])
+    for (const o of orders) {
+      const y = Number.parseInt((o.created_at ?? "").slice(0, 4), 10)
+      if (Number.isFinite(y) && y >= 2020) set.add(y)
+    }
+    return Array.from(set).sort((a, b) => b - a)
+  }, [orders, currentYear])
+
   const summary = useMemo(() => computeFinanceSummary(transactions, orders, settings), [transactions, orders, settings])
-  const compliance = useMemo(() => computeComplianceStatus(orders, channels, settings), [orders, channels, settings])
+  const compliance = useMemo(
+    () => computeComplianceStatus(orders, channels, settings, complianceYear),
+    [orders, channels, settings, complianceYear],
+  )
   const reorderTotal = useMemo(
     () => buildSupplierReorderCart(materialsQuery.data ?? [], suppliersQuery.data ?? []).reduce((a, g) => a + g.estimatedTotalCents, 0),
     [materialsQuery.data, suppliersQuery.data],
   )
   const advice = useMemo(() => buildBudgetAdvice(summary, reorderTotal), [summary, reorderTotal])
 
-  const filteredTx = useMemo(
-    () => (filterType === "all" ? transactions : transactions.filter((t) => t.type === filterType)),
-    [transactions, filterType],
-  )
+  const filteredTx = useMemo(() => {
+    const q = txSearch.trim().toLowerCase()
+    return transactions.filter((t) => {
+      if (filterType !== "all" && t.type !== filterType) return false
+      if (filterCat !== "all" && t.category !== filterCat) return false
+      if (!q) return true
+      const chLabel = channelLabelMap.get(t.channel) ?? t.channel
+      return `${t.description} ${t.category} ${chLabel} ${t.notes ?? ""}`.toLowerCase().includes(q)
+    })
+  }, [transactions, filterType, filterCat, txSearch, channelLabelMap])
 
   const exportCsv = () => {
     const csv = toCsv(
@@ -102,6 +139,9 @@ export function FinanceView() {
     netto: Number((p.netCents / 100).toFixed(2)),
   }))
 
+  const visibleTx = showAllTx ? filteredTx : filteredTx.slice(0, 60)
+  const totalChannelIncome = Math.max(1, summary.channelBreakdown.reduce((a, c) => a + c.incomeCents, 0))
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -113,7 +153,14 @@ export function FinanceView() {
             <Button variant="outline" size="sm" onClick={exportCsv}>
               <Download className="size-3.5" /> Scarica Excel/CSV
             </Button>
-            <Button variant="brand" size="sm" onClick={() => { setEditTx(null); setOpen(true) }}>
+            <Button
+              variant="brand"
+              size="sm"
+              onClick={() => {
+                setEditTx(null)
+                setOpen(true)
+              }}
+            >
               <Plus className="size-3.5" /> Nuovo Movimento
             </Button>
           </>
@@ -135,9 +182,25 @@ export function FinanceView() {
             <h2 className="font-display text-base font-semibold">Bussola Zero P.IVA & Soglie DAC7 ({compliance.year})</h2>
             <InfoTip term="dac7" />
           </div>
-          <Badge variant={compliance.annualRisk === "limit" ? "crimson" : compliance.annualRisk === "warn" ? "warn" : "emerald"}>
-            {compliance.annualRisk === "limit" ? "Attenzione soglia" : compliance.annualRisk === "warn" ? "Da monitorare" : "In area tranquilla"}
-          </Badge>
+          <div className="flex items-center gap-2">
+            {availableYears.length > 1 && (
+              <NativeSelect
+                value={String(complianceYear)}
+                onChange={(e) => setComplianceYear(Number(e.target.value))}
+                className="h-8 w-24 text-xs"
+                aria-label="Anno fiscale"
+              >
+                {availableYears.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </NativeSelect>
+            )}
+            <Badge variant={compliance.annualRisk === "limit" ? "crimson" : compliance.annualRisk === "warn" ? "warn" : "emerald"}>
+              {compliance.annualRisk === "limit" ? "Attenzione soglia" : compliance.annualRisk === "warn" ? "Da monitorare" : "In area tranquilla"}
+            </Badge>
+          </div>
         </div>
 
         <div className="space-y-1.5">
@@ -180,7 +243,9 @@ export function FinanceView() {
 
         {compliance.alerts.length > 0 && (
           <div className="space-y-1 rounded-xl border border-warn/35 bg-warn/10 p-3 text-xs text-warn">
-            {compliance.alerts.map((a, i) => <p key={i}>{a}</p>)}
+            {compliance.alerts.map((a, i) => (
+              <p key={i}>{a}</p>
+            ))}
           </div>
         )}
         <p className="text-[11px] text-muted-foreground">
@@ -229,15 +294,48 @@ export function FinanceView() {
             ))}
           </div>
           <div className="space-y-1.5 border-t border-border/60 pt-3">
-            {advice.map((tip, i) => <p key={i} className="text-xs text-muted-foreground">{tip}</p>)}
+            {advice.map((tip, i) => (
+              <p key={i} className="text-xs text-muted-foreground">
+                {tip}
+              </p>
+            ))}
           </div>
         </GlassCard>
       </div>
 
+      {/* Entrate per Canale */}
+      {summary.channelBreakdown.length > 0 && (
+        <GlassCard className="space-y-3">
+          <div className="flex items-center gap-2">
+            <BarChart3 className="size-4 text-cyan" />
+            <h2 className="font-display text-base font-semibold">Entrate per Canale</h2>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {summary.channelBreakdown.map((ch) => {
+              const pct = Math.round((ch.incomeCents / totalChannelIncome) * 100)
+              return (
+                <div key={ch.channel} className="surface-inset space-y-1.5 rounded-xl p-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium">{channelLabelMap.get(ch.channel) ?? ch.channel}</span>
+                    <span className="font-mono text-gold tabular-nums">{formatEur(ch.incomeCents)}</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                    <div className="brand-gradient h-full transition-all" style={{ width: `${pct}%` }} />
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {pct}% del totale · {ch.count} {ch.count === 1 ? "entrata" : "entrate"}
+                  </p>
+                </div>
+              )
+            })}
+          </div>
+        </GlassCard>
+      )}
+
       <GlassCard className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <SectionHeader title="Registro Entrate & Spese" description="Puoi modificare o spostare nel cestino qualsiasi riga in 1 clic" />
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             {(["all", "income", "expense"] as const).map((t) => (
               <Button key={t} size="sm" variant={filterType === t ? "brand" : "secondary"} onClick={() => setFilterType(t)}>
                 {t === "all" ? "Tutti" : t === "income" ? "Entrate" : "Spese"}
@@ -246,26 +344,59 @@ export function FinanceView() {
           </div>
         </div>
 
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+          <div className="relative flex-1 sm:max-w-sm">
+            <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
+            <Input
+              value={txSearch}
+              onChange={(e) => setTxSearch(e.target.value)}
+              placeholder="Cerca descrizione, canale, note..."
+              className="pl-9"
+            />
+          </div>
+          <NativeSelect value={filterCat} onChange={(e) => setFilterCat(e.target.value as "all" | TransactionCategory)} className="sm:w-48">
+            <option value="all">Tutte le categorie</option>
+            {Object.entries(TX_CATEGORY_LABELS).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </NativeSelect>
+        </div>
+
         <div className="divide-y divide-border/50">
-          {filteredTx.length === 0 ? (
+          {visibleTx.length === 0 ? (
             <p className="py-8 text-center text-sm text-muted-foreground">Nessun movimento registrato.</p>
           ) : (
-            filteredTx.slice(0, 60).map((tx) => (
+            visibleTx.map((tx) => (
               <div key={tx.id} className="flex items-center justify-between gap-3 py-3">
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="truncate text-sm font-medium">{tx.description}</p>
-                    <Badge variant="outline">{tx.category}</Badge>
-                    {tx.channel && tx.channel !== "other" && <Badge variant="secondary">{tx.channel}</Badge>}
+                    <Badge variant="outline">{TX_CATEGORY_LABELS[tx.category as TransactionCategory] ?? tx.category}</Badge>
+                    {tx.channel && tx.channel !== "other" && (
+                      <Badge variant="secondary">{channelLabelMap.get(tx.channel) ?? tx.channel}</Badge>
+                    )}
                   </div>
-                  <p className="text-xs text-muted-foreground">{formatDate(tx.occurred_on)}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {formatDate(tx.occurred_on)}
+                    {tx.notes ? ` · ${tx.notes}` : ""}
+                  </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <span className={`font-mono text-sm font-bold tabular-nums ${tx.type === "income" ? "text-emerald" : "text-crimson"}`}>
                     {tx.type === "income" ? "+" : "-"}
                     {formatEur(tx.amount_cents)}
                   </span>
-                  <Button variant="ghost" size="icon-sm" onClick={() => { setEditTx(tx); setOpen(true) }} title="Modifica">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => {
+                      setEditTx(tx)
+                      setOpen(true)
+                    }}
+                    title="Modifica"
+                  >
                     <Pencil className="size-3.5" />
                   </Button>
                   <Button variant="ghost" size="icon-sm" onClick={() => remove(tx)} title="Sposta nel cestino">
@@ -276,13 +407,25 @@ export function FinanceView() {
             ))
           )}
         </div>
+
+        {filteredTx.length > 60 && (
+          <div className="flex justify-center pt-2">
+            <Button variant="outline" size="sm" onClick={() => setShowAllTx((v) => !v)}>
+              {showAllTx ? "Mostra solo ultimi 60" : `Mostra tutti (${filteredTx.length})`}
+            </Button>
+          </div>
+        )}
       </GlassCard>
 
       <TransactionModal
         key={editTx ? editTx.id : open ? "new-tx" : "closed-tx"}
         open={open}
         transaction={editTx}
-        onOpenChange={(o) => { setOpen(o); if (!o) setEditTx(null) }}
+        channels={channels}
+        onOpenChange={(o) => {
+          setOpen(o)
+          if (!o) setEditTx(null)
+        }}
         onSaved={(msg, act) => {
           notifyWithUndo(msg, act)
           void queryClient.invalidateQueries({ queryKey: ["ros", "transactions"] })
@@ -295,20 +438,25 @@ export function FinanceView() {
 function TransactionModal({
   open,
   transaction,
+  channels,
   onOpenChange,
   onSaved,
 }: {
   open: boolean
   transaction: RosTransaction | null
+  channels: ChannelConfig[]
   onOpenChange: (o: boolean) => void
   onSaved: (msg: string, act: Awaited<ReturnType<typeof logActivity>>) => void
 }) {
   const [type, setType] = useState<TransactionType>((transaction?.type as TransactionType) ?? "expense")
   const [category, setCategory] = useState<TransactionCategory>((transaction?.category as TransactionCategory) ?? "materials")
+  const [catTouched, setCatTouched] = useState(Boolean(transaction))
   const [amount, setAmount] = useState(transaction ? centsToInput(transaction.amount_cents) : "")
   const [channel, setChannel] = useState(transaction?.channel ?? "other")
   const [occurredOn, setOccurredOn] = useState(transaction?.occurred_on ?? todayIso())
   const [description, setDescription] = useState(transaction?.description ?? "")
+  const [notes, setNotes] = useState(transaction?.notes ?? "")
+  const [busy, setBusy] = useState(false)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -320,58 +468,87 @@ function TransactionModal({
           className="space-y-3"
           onSubmit={async (e) => {
             e.preventDefault()
-            const supabase = createClient()
-            const payload = {
-              type,
-              category,
-              amount_cents: parseEurToCents(amount),
-              channel,
-              occurred_on: occurredOn,
-              description: description.trim(),
+            const amountCents = parseEurToCents(amount)
+            if (amountCents <= 0) {
+              toast.error("Inserisci un importo maggiore di 0 €.")
+              return
             }
-            if (transaction) {
-              const { error } = await supabase.from("ros_transactions").update(payload).eq("id", transaction.id)
-              if (error) return toast.error(error.message)
-              const act = await logActivity({
-                entityType: "ros_transactions",
-                entityId: transaction.id,
-                action: "update",
-                summary: `Modificato movimento: ${payload.description}`,
-                beforeData: {
-                  type: transaction.type,
-                  category: transaction.category,
-                  amount_cents: transaction.amount_cents,
-                  channel: transaction.channel,
-                  occurred_on: transaction.occurred_on,
-                  description: transaction.description,
-                },
-              })
-              onSaved("Movimento aggiornato", act)
-            } else {
-              const { data, error } = await supabase.from("ros_transactions").insert(payload).select("id").single()
-              if (error || !data) return toast.error(error?.message ?? "Errore")
-              const act = await logActivity({
-                entityType: "ros_transactions",
-                entityId: data.id,
-                action: "create",
-                summary: `Nuovo movimento: ${payload.description}`,
-              })
-              onSaved("Movimento salvato", act)
+            setBusy(true)
+            try {
+              const supabase = createClient()
+              const payload = {
+                type,
+                category,
+                amount_cents: amountCents,
+                channel,
+                occurred_on: occurredOn,
+                description: description.trim(),
+                notes: notes.trim(),
+              }
+              if (transaction) {
+                const { error } = await supabase.from("ros_transactions").update(payload).eq("id", transaction.id)
+                if (error) throw new Error(error.message)
+                const act = await logActivity({
+                  entityType: "ros_transactions",
+                  entityId: transaction.id,
+                  action: "update",
+                  summary: `Modificato movimento: ${payload.description}`,
+                  beforeData: {
+                    type: transaction.type,
+                    category: transaction.category,
+                    amount_cents: transaction.amount_cents,
+                    channel: transaction.channel,
+                    occurred_on: transaction.occurred_on,
+                    description: transaction.description,
+                    notes: transaction.notes,
+                  },
+                })
+                onSaved("Movimento aggiornato", act)
+              } else {
+                const { data, error } = await supabase.from("ros_transactions").insert(payload).select("id").single()
+                if (error || !data) throw new Error(error?.message ?? "Errore")
+                const act = await logActivity({
+                  entityType: "ros_transactions",
+                  entityId: data.id,
+                  action: "create",
+                  summary: `Nuovo movimento: ${payload.description}`,
+                })
+                onSaved("Movimento salvato", act)
+              }
+              onOpenChange(false)
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Errore salvataggio")
+            } finally {
+              setBusy(false)
             }
-            onOpenChange(false)
           }}
         >
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <Label>Tipo</Label>
-              <NativeSelect value={type} onChange={(e) => setType(e.target.value as TransactionType)}>
+              <NativeSelect
+                value={type}
+                onChange={(e) => {
+                  const nextType = e.target.value as TransactionType
+                  setType(nextType)
+                  if (!catTouched) {
+                    setCategory(nextType === "income" ? "sale" : "materials")
+                  }
+                }}
+              >
                 <option value="income">Entrata (+)</option>
                 <option value="expense">Spesa (-)</option>
               </NativeSelect>
             </div>
             <div className="space-y-1">
               <Label>Categoria</Label>
-              <NativeSelect value={category} onChange={(e) => setCategory(e.target.value as TransactionCategory)}>
+              <NativeSelect
+                value={category}
+                onChange={(e) => {
+                  setCatTouched(true)
+                  setCategory(e.target.value as TransactionCategory)
+                }}
+              >
                 <option value="sale">Cessione / Vendita</option>
                 <option value="kofi">Ko-fi / Supporto</option>
                 <option value="materials">Materiali / Scorte</option>
@@ -384,15 +561,42 @@ function TransactionModal({
               </NativeSelect>
             </div>
           </div>
-          <div className="space-y-1"><Label>Descrizione</Label><Input required value={description} onChange={(e) => setDescription(e.target.value)} /></div>
+          <div className="space-y-1">
+            <Label>Descrizione</Label>
+            <Input required value={description} onChange={(e) => setDescription(e.target.value)} />
+          </div>
           <div className="grid grid-cols-3 gap-3">
-            <div className="space-y-1"><Label>Importo (€)</Label><Input required value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" /></div>
-            <div className="space-y-1"><Label>Data</Label><Input type="date" value={occurredOn} onChange={(e) => setOccurredOn(e.target.value)} /></div>
-            <div className="space-y-1"><Label>Canale</Label><Input value={channel} onChange={(e) => setChannel(e.target.value)} /></div>
+            <div className="space-y-1">
+              <Label>Importo (€)</Label>
+              <Input required value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" />
+            </div>
+            <div className="space-y-1">
+              <Label>Data</Label>
+              <Input type="date" value={occurredOn} onChange={(e) => setOccurredOn(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label>Canale</Label>
+              <NativeSelect value={channel} onChange={(e) => setChannel(e.target.value)}>
+                <option value="other">Altro / Diretto</option>
+                {channels.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+          </div>
+          <div className="space-y-1">
+            <Label>Note (opzionale)</Label>
+            <Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Dettagli o riferimento ricevuta..." />
           </div>
           <DialogFooter>
-            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>Annulla</Button>
-            <Button type="submit" variant="brand">Salva</Button>
+            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
+              Annulla
+            </Button>
+            <Button type="submit" variant="brand" disabled={busy}>
+              {busy ? "Salvataggio..." : "Salva"}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

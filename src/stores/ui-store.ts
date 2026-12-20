@@ -8,6 +8,7 @@ interface UiState {
   commandPaletteOpen: boolean
   quickAction: QuickActionKind
   toggleSidebar: () => void
+  setSidebarCollapsed: (collapsed: boolean) => void
   setMobileMenuOpen: (open: boolean) => void
   setCommandPaletteOpen: (open: boolean) => void
   openQuickAction: (kind: QuickActionKind) => void
@@ -20,6 +21,7 @@ export const useUiStore = create<UiState>((set) => ({
   commandPaletteOpen: false,
   quickAction: null,
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+  setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
   setMobileMenuOpen: (open) => set({ mobileMenuOpen: open }),
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
   openQuickAction: (kind) => set({ quickAction: kind, commandPaletteOpen: false }),

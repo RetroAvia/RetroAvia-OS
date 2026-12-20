@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { History, RotateCcw, Trash2, Undo2 } from "lucide-react"
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/shared/confirm-dialog"
@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
+  emptyTrash,
   ENTITY_LABELS,
   fetchActivityLog,
   fetchTrashItems,
@@ -38,6 +39,8 @@ const ACTION_BADGE: Record<string, { label: string; variant: "emerald" | "gold" 
 export function TrashView() {
   const queryClient = useQueryClient()
   const [confirmDelete, setConfirmDelete] = useState<TrashItem | null>(null)
+  const [confirmEmpty, setConfirmEmpty] = useState(false)
+  const [tableFilter, setTableFilter] = useState<"all" | SoftDeletableTable>("all")
 
   const trashQuery = useQuery({
     queryKey: ["ros", "trash"],
@@ -67,6 +70,16 @@ export function TrashView() {
     onError: (err) => toast.error(err instanceof Error ? err.message : "Impossibile eliminare: verifica dipendenze"),
   })
 
+  const emptyMut = useMutation({
+    mutationFn: emptyTrash,
+    onSuccess: (count) => {
+      toast.success(`Cestino svuotato (${count} elementi rimossi)`)
+      setTableFilter("all")
+      void queryClient.invalidateQueries({ queryKey: ["ros", "trash"] })
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Errore durante lo svuotamento"),
+  })
+
   const undoMut = useMutation({
     mutationFn: (entry: RosActivityLog) => undoActivity(entry),
     onSuccess: (ok) => {
@@ -83,12 +96,32 @@ export function TrashView() {
   const trash = trashQuery.data ?? []
   const logs = logQuery.data ?? []
 
+  const presentTables = useMemo(() => {
+    const counts = new Map<SoftDeletableTable, number>()
+    for (const item of trash) {
+      counts.set(item.table, (counts.get(item.table) ?? 0) + 1)
+    }
+    return Array.from(counts.entries())
+  }, [trash])
+
+  const filteredTrash = useMemo(
+    () => (tableFilter === "all" ? trash : trash.filter((i) => i.table === tableFilter)),
+    [trash, tableFilter],
+  )
+
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="Rete di Sicurezza"
         title="Cestino & Storico Modifiche"
         description="Nessuna eliminazione è definitiva al primo clic. Ripristina elementi dal cestino o annulla qualsiasi modifica recente."
+        actions={
+          trash.length > 0 ? (
+            <Button variant="destructive" size="sm" onClick={() => setConfirmEmpty(true)} disabled={emptyMut.isPending}>
+              <Trash2 className="size-3.5" /> Svuota Cestino ({trash.length})
+            </Button>
+          ) : undefined
+        }
       />
 
       <Tabs defaultValue="trash">
@@ -103,18 +136,48 @@ export function TrashView() {
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="trash">
+        <TabsContent value="trash" className="space-y-3">
+          {presentTables.length > 1 && (
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setTableFilter("all")}
+                className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                  tableFilter === "all"
+                    ? "border-gold/45 bg-gold/15 text-gold"
+                    : "border-border bg-secondary/50 text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Tutti ({trash.length})
+              </button>
+              {presentTables.map(([tbl, count]) => (
+                <button
+                  key={tbl}
+                  type="button"
+                  onClick={() => setTableFilter(tbl)}
+                  className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                    tableFilter === tbl
+                      ? "border-gold/45 bg-gold/15 text-gold"
+                      : "border-border bg-secondary/50 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {ENTITY_LABELS[tbl]} ({count})
+                </button>
+              ))}
+            </div>
+          )}
+
           {trashQuery.isLoading ? (
             <LoadingSkeleton rows={4} />
-          ) : trash.length === 0 ? (
+          ) : filteredTrash.length === 0 ? (
             <EmptyState
               icon={Trash2}
-              title="Il cestino è vuoto"
+              title={trash.length === 0 ? "Il cestino è vuoto" : "Nessun elemento di questo tipo"}
               description="Quando elimini un ordine, un materiale, un cliente o un'idea video finisce qui al sicuro e puoi recuperarlo quando vuoi."
             />
           ) : (
             <div className="grid gap-3">
-              {trash.map((item) => (
+              {filteredTrash.map((item) => (
                 <GlassCard key={`${item.table}-${item.id}`} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -205,6 +268,15 @@ export function TrashView() {
         onConfirm={() => {
           if (confirmDelete) deleteMut.mutate(confirmDelete)
         }}
+      />
+
+      <ConfirmDialog
+        open={confirmEmpty}
+        onOpenChange={setConfirmEmpty}
+        title="Svuotare tutto il cestino?"
+        description={`Tutti i ${trash.length} elementi presenti nel cestino verranno eliminati definitivamente dal database. Questa operazione non è reversibile.`}
+        confirmLabel={emptyMut.isPending ? "Svuotamento..." : "Svuota Cestino"}
+        onConfirm={() => emptyMut.mutate()}
       />
     </div>
   )

@@ -3,18 +3,89 @@
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
+import { useEffect, useMemo } from "react"
 
 import { BrandLogo } from "@/components/layout/brand-logo"
 import { useSessionUser } from "@/components/layout/session-user-context"
 import { isActivePath, NAV_GROUPS, SYSTEM_ITEMS } from "@/config/nav"
+import { computeLowStockMaterials } from "@/features/inventory/engine/bom"
+import { isShipmentDelayed } from "@/features/shipments/engine/carriers"
+import { useRosMaterials, useRosOrders, useRosShipments } from "@/lib/data/workspace-queries"
+import { todayIso } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { useUiStore } from "@/stores/ui-store"
+
+const SIDEBAR_STORAGE_KEY = "ros_sidebar_collapsed"
+
+export interface NavBadgeInfo {
+  count: number
+  tone: "crimson" | "gold" | "warn"
+}
+
+export function useNavBadges(): Record<string, NavBadgeInfo> {
+  const ordersQ = useRosOrders()
+  const materialsQ = useRosMaterials()
+  const shipmentsQ = useRosShipments()
+
+  return useMemo(() => {
+    const badges: Record<string, NavBadgeInfo> = {}
+    const orders = ordersQ.data ?? []
+    const materials = materialsQ.data ?? []
+    const shipments = shipmentsQ.data ?? []
+    const today = todayIso()
+
+    const openOrders = orders.filter((o) => o.status !== "delivered" && o.status !== "cancelled")
+    if (openOrders.length > 0) {
+      const hasOverdue = openOrders.some((o) => Boolean(o.due_date && o.due_date <= today))
+      badges["/orders"] = { count: openOrders.length, tone: hasOverdue ? "crimson" : "gold" }
+    }
+
+    const delayedShipments = shipments.filter((s) => isShipmentDelayed(s))
+    if (delayedShipments.length > 0) {
+      badges["/shipments"] = { count: delayedShipments.length, tone: "crimson" }
+    }
+
+    const lowStockCount = computeLowStockMaterials(materials).length
+    if (lowStockCount > 0) {
+      badges["/inventory"] = { count: lowStockCount, tone: "warn" }
+    }
+
+    return badges
+  }, [ordersQ.data, materialsQ.data, shipmentsQ.data])
+}
+
+const BADGE_CLASS: Record<NavBadgeInfo["tone"], string> = {
+  crimson: "bg-crimson/20 text-crimson border-crimson/35",
+  gold: "bg-gold/18 text-gold border-gold/35",
+  warn: "bg-warn/18 text-warn border-warn/35",
+}
 
 export function Sidebar() {
   const pathname = usePathname()
   const user = useSessionUser()
   const collapsed = useUiStore((s) => s.sidebarCollapsed)
   const toggleSidebar = useUiStore((s) => s.toggleSidebar)
+  const setSidebarCollapsed = useUiStore((s) => s.setSidebarCollapsed)
+  const badges = useNavBadges()
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(SIDEBAR_STORAGE_KEY)
+      if (saved === "1") setSidebarCollapsed(true)
+    } catch {
+      // localStorage potrebbe non essere disponibile
+    }
+  }, [setSidebarCollapsed])
+
+  const handleToggle = () => {
+    const next = !collapsed
+    toggleSidebar()
+    try {
+      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0")
+    } catch {
+      // ignora errori storage
+    }
+  }
 
   const initials = user.email.slice(0, 2).toUpperCase()
 
@@ -51,13 +122,14 @@ export function Sidebar() {
             {group.items.map((item) => {
               const Icon = item.icon
               const active = isActivePath(pathname, item.href)
+              const badge = badges[item.href]
               return (
                 <Link
                   key={item.href}
                   href={item.href}
-                  title={collapsed ? item.label : undefined}
+                  title={collapsed ? (badge ? `${item.label} (${badge.count})` : item.label) : undefined}
                   className={cn(
-                    "group flex h-9 items-center gap-3 rounded-xl px-3 text-sm transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "group relative flex h-9 items-center gap-3 rounded-xl px-3 text-sm transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     collapsed && "justify-center px-0",
                     active
                       ? "border border-gold/30 bg-gold/12 font-medium text-foreground shadow-xs"
@@ -65,7 +137,21 @@ export function Sidebar() {
                   )}
                 >
                   <Icon className={cn("size-4 shrink-0", active ? "text-gold" : "text-muted-foreground group-hover:text-foreground")} />
-                  {!collapsed && <span className="truncate">{item.label}</span>}
+                  {!collapsed && <span className="min-w-0 flex-1 truncate">{item.label}</span>}
+                  {badge && !collapsed && (
+                    <span className={cn("rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums", BADGE_CLASS[badge.tone])}>
+                      {badge.count}
+                    </span>
+                  )}
+                  {badge && collapsed && (
+                    <span
+                      className={cn(
+                        "absolute right-2 top-1.5 size-2 rounded-full",
+                        badge.tone === "crimson" ? "bg-crimson" : badge.tone === "warn" ? "bg-warn" : "bg-gold",
+                      )}
+                      aria-hidden="true"
+                    />
+                  )}
                 </Link>
               )
             })}
@@ -107,7 +193,7 @@ export function Sidebar() {
 
         <button
           type="button"
-          onClick={toggleSidebar}
+          onClick={handleToggle}
           aria-label={collapsed ? "Espandi barra laterale" : "Comprimi barra laterale"}
           className={cn(
             "flex h-8 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground",

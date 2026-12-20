@@ -1,12 +1,13 @@
 "use client"
 
 import { useQueryClient } from "@tanstack/react-query"
-import { Download, Save, ShieldCheck, Upload } from "lucide-react"
+import { Download, Save, ShieldCheck, Store, Upload } from "lucide-react"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import { z } from "zod"
 
 import { useSessionUser } from "@/components/layout/session-user-context"
+import { ConfirmDialog } from "@/components/shared/confirm-dialog"
 import { GlassCard } from "@/components/shared/glass-card"
 import { InfoTip } from "@/components/shared/info-tip"
 import { LoadingSkeleton } from "@/components/shared/loading-skeleton"
@@ -15,10 +16,12 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Switch } from "@/components/ui/switch"
 import { downloadTextFile, toCsv } from "@/lib/csv"
 import { useRosSettings } from "@/lib/data/workspace-queries"
 import { centsToInput, parseEurToCents, todayIso } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
+import { parseChannels, type ChannelConfig } from "@/types/domain"
 
 const BACKUP_TABLES = [
   "ros_settings",
@@ -37,10 +40,25 @@ const BACKUP_TABLES = [
   "ros_templates",
 ] as const
 
-const BackupFileSchema = z.object({
-  app: z.string().optional(),
-  version: z.number().optional(),
-}).passthrough()
+const BackupFileSchema = z
+  .object({
+    app: z.string().optional(),
+    version: z.number().optional(),
+    exported_at: z.string().optional(),
+  })
+  .passthrough()
+
+const JAR_PRESETS = [
+  { label: "40 / 35 / 25", stock: 40, growth: 35, personal: 25 },
+  { label: "50 / 30 / 20", stock: 50, growth: 30, personal: 20 },
+  { label: "30 / 40 / 30", stock: 30, growth: 40, personal: 30 },
+]
+
+interface PendingRestore {
+  exportedAt: string
+  totalRows: number
+  dump: Record<string, unknown>
+}
 
 export function SettingsView() {
   const user = useSessionUser()
@@ -59,9 +77,11 @@ export function SettingsView() {
   const [kwhCents, setKwhCents] = useState(28)
   const [wattage, setWattage] = useState(120)
   const [filCost, setFilCost] = useState("20,00")
+  const [channels, setChannels] = useState<ChannelConfig[]>([])
   const [saving, setSaving] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [restoring, setRestoring] = useState(false)
+  const [pendingRestore, setPendingRestore] = useState<PendingRestore | null>(null)
 
   useEffect(() => {
     const s = settingsQ.data
@@ -78,12 +98,19 @@ export function SettingsView() {
     setKwhCents(s.electricity_cost_per_kwh_cents)
     setWattage(s.printer_wattage)
     setFilCost(centsToInput(s.filament_cost_per_kg_cents))
+    setChannels(parseChannels(s.default_channels))
   }, [settingsQ.data])
+
+  const jarSum = stockPct + growthPct + personalPct
+
+  const updateChannel = (idx: number, patch: Partial<ChannelConfig>) => {
+    setChannels((prev) => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)))
+  }
 
   const saveSettings = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (stockPct + growthPct + personalPct !== 100) {
-      toast.error("La somma dei 3 salvadanai deve fare esattamente 100%.")
+    if (jarSum !== 100) {
+      toast.error(`La somma dei 3 salvadanai deve fare esattamente 100% (ora è ${jarSum}%).`)
       return
     }
     setSaving(true)
@@ -104,10 +131,11 @@ export function SettingsView() {
           electricity_cost_per_kwh_cents: kwhCents,
           printer_wattage: wattage,
           filament_cost_per_kg_cents: parseEurToCents(filCost),
+          default_channels: channels as unknown as never,
         })
         .eq("id", 1)
       if (error) throw new Error(error.message)
-      toast.success("Impostazioni salvate!")
+      toast.success("Impostazioni e canali salvati!")
       void queryClient.invalidateQueries()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore salvataggio")
@@ -138,18 +166,39 @@ export function SettingsView() {
     const file = e.target.files?.[0]
     e.target.value = ""
     if (!file) return
-    setRestoring(true)
     try {
       const text = await file.text()
       const raw = JSON.parse(text) as unknown
       const checked = BackupFileSchema.safeParse(raw)
       if (!checked.success) throw new Error("File backup non valido.")
       const dump = checked.data as Record<string, unknown>
-      const supabase = createClient()
-
-      let restoredRows = 0
+      let totalRows = 0
       for (const table of BACKUP_TABLES) {
         const rows = dump[table]
+        if (Array.isArray(rows)) totalRows += rows.length
+      }
+      if (totalRows === 0) {
+        toast.error("Il file selezionato non contiene righe ripristinabili.")
+        return
+      }
+      setPendingRestore({
+        exportedAt: checked.data.exported_at ?? "data sconosciuta",
+        totalRows,
+        dump,
+      })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "File JSON non leggibile")
+    }
+  }
+
+  const confirmRestore = async () => {
+    if (!pendingRestore) return
+    setRestoring(true)
+    try {
+      const supabase = createClient()
+      let restoredRows = 0
+      for (const table of BACKUP_TABLES) {
+        const rows = pendingRestore.dump[table]
         if (!Array.isArray(rows) || rows.length === 0) continue
         const { error } = await supabase.from(table).upsert(rows as never)
         if (error) throw new Error(`Errore su ${table}: ${error.message}`)
@@ -161,6 +210,7 @@ export function SettingsView() {
       toast.error(err instanceof Error ? err.message : "Errore ripristino backup")
     } finally {
       setRestoring(false)
+      setPendingRestore(null)
     }
   }
 
@@ -187,24 +237,62 @@ export function SettingsView() {
       <PageHeader
         eyebrow="Sistema, Regole & Copia di Sicurezza"
         title="Impostazioni & Backup"
-        description="Regola obiettivi mensili, soglie Zero P.IVA / DAC7, costi Bambu Lab A1 e scarica o ripristina una copia completa dei tuoi dati."
+        description="Regola obiettivi mensili, soglie Zero P.IVA / DAC7, commissioni canali, costi Bambu Lab A1 e scarica o ripristina una copia completa dei tuoi dati."
       />
 
       <form onSubmit={saveSettings} className="space-y-4">
         <div className="grid gap-4 lg:grid-cols-2">
           <GlassCard className="space-y-4">
-            <h2 className="flex items-center gap-2 font-display text-base font-semibold">
-              Soldi & 3 Salvadanai <InfoTip term="salvadanai" />
-            </h2>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div className="space-y-1"><Label>Soldi partenza €</Label><Input value={cash} onChange={(e) => setCash(e.target.value)} /></div>
-              <div className="space-y-1"><Label>Obiettivo entrate €</Label><Input value={revGoal} onChange={(e) => setRevGoal(e.target.value)} /></div>
-              <div className="space-y-1"><Label>Obiettivo netto €</Label><Input value={profGoal} onChange={(e) => setProfGoal(e.target.value)} /></div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 font-display text-base font-semibold">
+                Soldi & 3 Salvadanai <InfoTip term="salvadanai" />
+              </h2>
+              <Badge variant={jarSum === 100 ? "emerald" : "crimson"}>Somma: {jarSum}%</Badge>
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
-              <div className="space-y-1"><Label>Riordino pezzi %</Label><Input type="number" value={stockPct} onChange={(e) => setStockPct(Number(e.target.value))} /></div>
-              <div className="space-y-1"><Label>Nuove idee %</Label><Input type="number" value={growthPct} onChange={(e) => setGrowthPct(Number(e.target.value))} /></div>
-              <div className="space-y-1"><Label>Tuo guadagno %</Label><Input type="number" value={personalPct} onChange={(e) => setPersonalPct(Number(e.target.value))} /></div>
+              <div className="space-y-1">
+                <Label>Soldi partenza €</Label>
+                <Input value={cash} onChange={(e) => setCash(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label>Obiettivo entrate €</Label>
+                <Input value={revGoal} onChange={(e) => setRevGoal(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label>Obiettivo netto €</Label>
+                <Input value={profGoal} onChange={(e) => setProfGoal(e.target.value)} />
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1">
+                <Label>Riordino pezzi %</Label>
+                <Input type="number" min={0} max={100} value={stockPct} onChange={(e) => setStockPct(Number(e.target.value))} />
+              </div>
+              <div className="space-y-1">
+                <Label>Nuove idee %</Label>
+                <Input type="number" min={0} max={100} value={growthPct} onChange={(e) => setGrowthPct(Number(e.target.value))} />
+              </div>
+              <div className="space-y-1">
+                <Label>Tuo guadagno %</Label>
+                <Input type="number" min={0} max={100} value={personalPct} onChange={(e) => setPersonalPct(Number(e.target.value))} />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-muted-foreground">Preset rapidi:</span>
+              {JAR_PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => {
+                    setStockPct(p.stock)
+                    setGrowthPct(p.growth)
+                    setPersonalPct(p.personal)
+                  }}
+                  className="cursor-pointer rounded-full border border-border bg-secondary/60 px-2.5 py-0.5 font-mono text-[11px] transition-colors hover:border-gold/40 hover:text-gold"
+                >
+                  {p.label}
+                </button>
+              ))}
             </div>
           </GlassCard>
 
@@ -213,22 +301,98 @@ export function SettingsView() {
               Soglie Zero P.IVA & DAC7 <InfoTip term="dac7" />
             </h2>
             <div className="grid gap-3 sm:grid-cols-3">
-              <div className="space-y-1"><Label>Soglia anno €</Label><Input value={annualLimit} onChange={(e) => setAnnualLimit(e.target.value)} /></div>
-              <div className="space-y-1"><Label>Max cessioni DAC7</Label><Input type="number" value={dac7Count} onChange={(e) => setDac7Count(Number(e.target.value))} /></div>
-              <div className="space-y-1"><Label>Max euro DAC7 €</Label><Input value={dac7Amount} onChange={(e) => setDac7Amount(e.target.value)} /></div>
+              <div className="space-y-1">
+                <Label>Soglia anno €</Label>
+                <Input value={annualLimit} onChange={(e) => setAnnualLimit(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label>Max cessioni DAC7</Label>
+                <Input type="number" value={dac7Count} onChange={(e) => setDac7Count(Number(e.target.value))} />
+              </div>
+              <div className="space-y-1">
+                <Label>Max euro DAC7 €</Label>
+                <Input value={dac7Amount} onChange={(e) => setDac7Amount(e.target.value)} />
+              </div>
             </div>
             <h3 className="flex items-center gap-2 pt-2 font-display text-sm font-semibold">
               Stampa 3D (Bambu Lab A1) <InfoTip term="stampa_3d" />
             </h3>
             <div className="grid gap-3 sm:grid-cols-3">
-              <div className="space-y-1"><Label>Corrente (cent/kWh)</Label><Input type="number" value={kwhCents} onChange={(e) => setKwhCents(Number(e.target.value))} /></div>
-              <div className="space-y-1"><Label>Consumo (W)</Label><Input type="number" value={wattage} onChange={(e) => setWattage(Number(e.target.value))} /></div>
-              <div className="space-y-1"><Label>Filamento (€/kg)</Label><Input value={filCost} onChange={(e) => setFilCost(e.target.value)} /></div>
+              <div className="space-y-1">
+                <Label>Corrente (cent/kWh)</Label>
+                <Input type="number" value={kwhCents} onChange={(e) => setKwhCents(Number(e.target.value))} />
+              </div>
+              <div className="space-y-1">
+                <Label>Consumo (W)</Label>
+                <Input type="number" value={wattage} onChange={(e) => setWattage(Number(e.target.value))} />
+              </div>
+              <div className="space-y-1">
+                <Label>Filamento (€/kg)</Label>
+                <Input value={filCost} onChange={(e) => setFilCost(e.target.value)} />
+              </div>
             </div>
           </GlassCard>
         </div>
 
-        <Button type="submit" variant="brand" disabled={saving}>
+        {/* Commissioni & Link Canali */}
+        <GlassCard className="space-y-4">
+          <div className="flex items-center gap-2">
+            <Store className="size-4 text-gold" />
+            <h2 className="font-display text-base font-semibold">Commissioni & Link Canali</h2>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            {channels.map((ch, idx) => (
+              <div key={ch.id} className="surface-inset space-y-2.5 rounded-xl p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-display text-sm font-semibold">{ch.label}</span>
+                  <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                    <span>Ok in pubblico</span>
+                    <Switch
+                      checked={ch.publicApproved}
+                      onCheckedChange={(checked) => updateChannel(idx, { publicApproved: checked })}
+                      aria-label={`Ok in pubblico ${ch.label}`}
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Commissione %</Label>
+                    <Input
+                      type="number"
+                      step="0.1"
+                      min={0}
+                      max={90}
+                      className="h-8 text-xs"
+                      value={ch.feePct}
+                      onChange={(e) => updateChannel(idx, { feePct: Number.parseFloat(e.target.value) || 0 })}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Fisso (cent €)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      className="h-8 text-xs"
+                      value={ch.fixedFeeCents}
+                      onChange={(e) => updateChannel(idx, { fixedFeeCents: Number.parseInt(e.target.value, 10) || 0 })}
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px]">URL profilo</Label>
+                  <Input
+                    className="h-8 text-xs"
+                    value={ch.url}
+                    onChange={(e) => updateChannel(idx, { url: e.target.value })}
+                    placeholder="https://..."
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </GlassCard>
+
+        <Button type="submit" variant="brand" disabled={saving || jarSum !== 100}>
           <Save className="size-4" /> {saving ? "Salvataggio..." : "Salva tutte le impostazioni"}
         </Button>
       </form>
@@ -249,8 +413,12 @@ export function SettingsView() {
                 <input type="file" accept="application/json,.json" className="hidden" onChange={handleRestoreFile} />
               </label>
             </Button>
-            <Button variant="secondary" size="sm" onClick={exportOrdersCsv}>CSV Ordini</Button>
-            <Button variant="secondary" size="sm" onClick={exportMaterialsCsv}>CSV Magazzino</Button>
+            <Button variant="secondary" size="sm" onClick={exportOrdersCsv}>
+              CSV Ordini
+            </Button>
+            <Button variant="secondary" size="sm" onClick={exportMaterialsCsv}>
+              CSV Magazzino
+            </Button>
           </div>
         </GlassCard>
 
@@ -260,7 +428,9 @@ export function SettingsView() {
             <h2 className="font-display text-base font-semibold">Sicurezza Account</h2>
           </div>
           <div className="space-y-1 text-xs text-muted-foreground">
-            <p>Accesso attivo come: <strong className="text-foreground">{user.email}</strong></p>
+            <p>
+              Accesso attivo come: <strong className="text-foreground">{user.email}</strong>
+            </p>
             <div className="flex flex-wrap gap-1.5 pt-1">
               <Badge variant="emerald">Solo proprietario (RLS attiva)</Badge>
               <Badge variant="gold">Cestino & Annulla attivi</Badge>
@@ -269,6 +439,19 @@ export function SettingsView() {
           </div>
         </GlassCard>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingRestore)}
+        onOpenChange={(open) => !open && setPendingRestore(null)}
+        title="Confermi il ripristino dal backup?"
+        description={
+          pendingRestore
+            ? `Verranno unite ${pendingRestore.totalRows} righe dal backup del ${pendingRestore.exportedAt.slice(0, 10)}. Le righe esistenti con lo stesso ID verranno aggiornate.`
+            : ""
+        }
+        confirmLabel={restoring ? "Ripristino..." : "Conferma ripristino"}
+        onConfirm={() => void confirmRestore()}
+      />
     </div>
   )
 }
