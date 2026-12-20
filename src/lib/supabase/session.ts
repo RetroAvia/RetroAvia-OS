@@ -46,6 +46,7 @@ export async function updateSession(request: NextRequest) {
   // Nessuna logica tra createServerClient e getClaims()
   const { data } = await supabase.auth.getClaims()
   const isAuthenticated = Boolean(data?.claims?.sub)
+  const currentAal = typeof data?.claims?.aal === "string" ? data.claims.aal : "aal1"
 
   const redirectTo = (path: string, params?: Record<string, string>) => {
     const url = request.nextUrl.clone()
@@ -68,6 +69,14 @@ export async function updateSession(request: NextRequest) {
       return NextResponse.json({ error: "Autenticazione richiesta" }, { status: 401 })
     }
     return redirectTo("/login", pathname === "/" ? undefined : { next: `${pathname}${search}` })
+  }
+
+  // API MFA gate: if the session is aal1 while a verified TOTP factor requires aal2, block with 403
+  if (isAuthenticated && pathname.startsWith("/api/") && currentAal !== "aal2") {
+    const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+    if (aal?.nextLevel === "aal2" && aal.currentLevel !== "aal2") {
+      return NextResponse.json({ error: "Verifica MFA richiesta" }, { status: 403 })
+    }
   }
 
   const mfaStep = pathname === "/login" && request.nextUrl.searchParams.get("mfa") === "1"

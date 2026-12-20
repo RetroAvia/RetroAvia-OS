@@ -127,7 +127,7 @@ export function FinanceView() {
   const remove = async (tx: RosTransaction) => {
     const act = await softDeleteEntity("ros_transactions", tx.id, tx.description)
     notifyWithUndo(`Movimento "${tx.description}" nel cestino`, act)
-    void queryClient.invalidateQueries()
+    void queryClient.invalidateQueries({ queryKey: ["ros"] })
   }
 
   if (txQuery.isLoading || settingsQuery.isLoading) return <LoadingSkeleton rows={5} />

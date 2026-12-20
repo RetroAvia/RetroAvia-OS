@@ -14,6 +14,7 @@ const makeTx = (overrides: Partial<RosTransaction>): RosTransaction => ({
   occurred_on: "2026-12-10",
   description: "Vendita",
   notes: "",
+  kofi_message_id: null,
   deleted_at: null,
   created_at: "",
   updated_at: "",

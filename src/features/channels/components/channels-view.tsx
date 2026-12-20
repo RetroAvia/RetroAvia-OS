@@ -137,13 +137,13 @@ export function ChannelsView() {
   const removeTemplate = async (t: RosTemplate) => {
     const act = await softDeleteEntity("ros_templates", t.id, t.title)
     notifyWithUndo(`Risposta "${t.title}" nel cestino`, act)
-    void queryClient.invalidateQueries()
+    void queryClient.invalidateQueries({ queryKey: ["ros"] })
   }
 
   const removeCustomer = async (c: RosCustomer) => {
     const act = await softDeleteEntity("ros_customers", c.id, c.name)
     notifyWithUndo(`Contatto "${c.name}" nel cestino`, act)
-    void queryClient.invalidateQueries()
+    void queryClient.invalidateQueries({ queryKey: ["ros"] })
   }
 
   const selCh = channels.find((c) => c.id === selectedChannelId) ?? {

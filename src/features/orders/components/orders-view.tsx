@@ -39,6 +39,7 @@ import { buildOccasionalReceiptText } from "@/features/finance/engine/compliance
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
 import { detectCarrier } from "@/features/shipments/engine/carriers"
+import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
 import {
   useRosCustomers,
   useRosOrderItems,
@@ -187,10 +188,10 @@ export function OrdersView() {
         entityId: order.id,
         action: "status_change",
         summary: `Ordine ${order.order_code}: ${order.status} -> ${nextStatus}`,
-        beforeData: { status: order.status },
+        beforeData: { status: order.status, delivered_at: order.delivered_at },
       })
       notifyWithUndo(`Ordine ${order.order_code} aggiornato`, act)
-      void queryClient.invalidateQueries()
+      invalidateRosKeys(queryClient, ROS_KEYS.orders)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore cambio stato")
     }
@@ -231,7 +232,7 @@ export function OrdersView() {
       await supabase.from("ros_transactions").update({ deleted_at: new Date().toISOString() }).eq("order_id", order.id)
       const act = await softDeleteEntity("ros_orders", order.id, order.order_code)
       notifyWithUndo(`Ordine ${order.order_code} nel cestino (pezzi ripristinati)`, act)
-      void queryClient.invalidateQueries()
+      void queryClient.invalidateQueries({ queryKey: ["ros"] })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore eliminazione")
     }
@@ -475,7 +476,7 @@ export function OrdersView() {
         channels={channels}
         onCreated={(msg, act) => {
           notifyWithUndo(msg, act)
-          void queryClient.invalidateQueries()
+          invalidateRosKeys(queryClient, ROS_KEYS.orders)
         }}
       />
 
@@ -488,7 +489,7 @@ export function OrdersView() {
           onSaved={(msg, act) => {
             notifyWithUndo(msg, act)
             setEditOrder(null)
-            void queryClient.invalidateQueries()
+            invalidateRosKeys(queryClient, ROS_KEYS.orders)
           }}
         />
       )}
@@ -503,7 +504,7 @@ export function OrdersView() {
           onShipped={(msg, act) => {
             notifyWithUndo(msg, act)
             setShipOrder(null)
-            void queryClient.invalidateQueries()
+            invalidateRosKeys(queryClient, ROS_KEYS.shipments)
           }}
         />
       )}
@@ -915,23 +916,12 @@ function NewOrderModal({
             setBusy(true)
             try {
               const supabase = createClient()
-              let resolvedCustomerId = customerId || null
-              if (!resolvedCustomerId && newCustomer.trim()) {
-                const { data: cust, error: custErr } = await supabase
-                  .from("ros_customers")
-                  .insert({ name: newCustomer.trim(), channel })
-                  .select("id")
-                  .single()
-                if (custErr) throw new Error(custErr.message)
-                resolvedCustomerId = cust?.id ?? null
-              }
               const code = generateOrderCode()
-
-              const { data: order, error } = await supabase
-                .from("ros_orders")
-                .insert({
+              const prod = products.find((p) => p.id === productId)
+              const { data: created, error } = await supabase.rpc("ros_create_order_atomic", {
+                p_order: {
                   order_code: code,
-                  customer_id: resolvedCustomerId,
+                  customer_id: customerId || null,
                   channel,
                   status: "new",
                   due_date: dueDate || null,
@@ -939,42 +929,25 @@ function NewOrderModal({
                   shipping_charged_cents: scCharged,
                   shipping_cost_cents: scCost,
                   platform_fee_cents: feeCents,
-                  net_profit_cents: estNetCents,
+                  materials_cost_cents: 0,
                   notes: notes.trim(),
-                })
-                .select("id")
-                .single()
-              if (error || !order) throw new Error(error?.message ?? "Errore creazione ordine")
-
-              const prod = products.find((p) => p.id === productId)
-              const { error: itemErr } = await supabase.from("ros_order_items").insert({
-                order_id: order.id,
-                product_id: productId || null,
-                product_name_snapshot: customName.trim() || prod?.name || "Prodotto personalizzato",
-                qty: q,
-                unit_price_cents: unitCents,
-                custom_theme: theme.trim(),
+                  occurred_on: todayIso(),
+                  record_income: true,
+                },
+                p_items: [
+                  {
+                    product_id: productId || null,
+                    product_name_snapshot: customName.trim() || prod?.name || "Prodotto personalizzato",
+                    qty: q,
+                    unit_price_cents: unitCents,
+                    custom_theme: theme.trim(),
+                  },
+                ],
+                p_customer: !customerId && newCustomer.trim() ? { name: newCustomer.trim(), channel } : null,
               })
-              if (itemErr) throw new Error(itemErr.message)
-
-              const { error: txErr } = await supabase.from("ros_transactions").insert({
-                type: "income",
-                category: channel === "kofi" ? "kofi" : "sale",
-                amount_cents: subtotal + scCharged,
-                channel,
-                order_id: order.id,
-                occurred_on: todayIso(),
-                description: `Ordine ${code}`,
-              })
-              if (txErr) throw new Error(txErr.message)
-
-              const act = await logActivity({
-                entityType: "ros_orders",
-                entityId: order.id,
-                action: "create",
-                summary: `Creato ordine ${code}`,
-              })
-              onCreated(`Ordine ${code} creato!`, act)
+              if (error || !created) throw new Error(error?.message ?? "Errore creazione ordine")
+              const resObj = created as { id: string; order_code: string }
+              onCreated(`Ordine ${resObj.order_code} creato!`, null)
               onOpenChange(false)
             } catch (err) {
               toast.error(err instanceof Error ? err.message : "Errore")

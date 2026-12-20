@@ -300,7 +300,7 @@ export function AiStudioView() {
         toast.success(`Importati ${payload.items.length} materiali in magazzino!`)
       }
       setRawJson("")
-      void queryClient.invalidateQueries()
+      void queryClient.invalidateQueries({ queryKey: ["ros"] })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore import")
     } finally {

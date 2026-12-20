@@ -12,7 +12,7 @@ export function useUndoToast() {
   const setLastUndo = useUndoStore((s) => s.setLastUndo)
 
   const invalidateAll = () => {
-    void queryClient.invalidateQueries()
+    void queryClient.invalidateQueries({ queryKey: ["ros"] })
   }
 
   const notifyWithUndo = (message: string, activity: RosActivityLog | null) => {

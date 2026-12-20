@@ -23,6 +23,8 @@ import { centsToInput, parseEurToCents, todayIso } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
 import { parseChannels, type ChannelConfig } from "@/types/domain"
 
+import { SecurityMfaCard } from "./security-mfa-card"
+
 const BACKUP_TABLES = [
   "ros_settings",
   "ros_suppliers",
@@ -136,7 +138,7 @@ export function SettingsView() {
         .eq("id", 1)
       if (error) throw new Error(error.message)
       toast.success("Impostazioni e canali salvati!")
-      void queryClient.invalidateQueries()
+      void queryClient.invalidateQueries({ queryKey: ["ros"] })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore salvataggio")
     } finally {
@@ -205,7 +207,7 @@ export function SettingsView() {
         restoredRows += rows.length
       }
       toast.success(`Ripristino completato (${restoredRows} righe unite in sicurezza)!`)
-      void queryClient.invalidateQueries()
+      void queryClient.invalidateQueries({ queryKey: ["ros"] })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore ripristino backup")
     } finally {
@@ -421,6 +423,8 @@ export function SettingsView() {
             </Button>
           </div>
         </GlassCard>
+
+        <SecurityMfaCard />
 
         <GlassCard className="space-y-3">
           <div className="flex items-center gap-2">

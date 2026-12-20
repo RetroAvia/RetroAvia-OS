@@ -62,11 +62,12 @@ function LoginForm() {
     try {
       const supabase = createClient()
       const { data: factors, error: factorsErr } = await supabase.auth.mfa.listFactors()
-      if (factorsErr || !factors?.totp?.length) {
-        setError("Nessun fattore TOTP attivo trovato.")
+      const verifiedTotp = factors?.totp?.find((f) => f.status === "verified")
+      if (factorsErr || !verifiedTotp) {
+        setError("Nessun fattore TOTP verificato trovato.")
         return
       }
-      const factorId = factors.totp[0].id
+      const factorId = verifiedTotp.id
       const { data: challenge, error: chErr } = await supabase.auth.mfa.challenge({ factorId })
       if (chErr || !challenge) {
         setError("Impossibile avviare la verifica MFA.")
@@ -84,6 +85,8 @@ function LoginForm() {
       toast.success("Verifica MFA completata")
       router.replace(safeNext)
       router.refresh()
+    } catch {
+      setError("Errore di connessione durante la verifica MFA.")
     } finally {
       setLoading(false)
     }

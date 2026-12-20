@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto"
+
 import { NextResponse } from "next/server"
 import { z } from "zod"
 
 import { BRAND_GUARD_RULES } from "@/config/retroavia-presets"
 import { isGeminiConfigured, runGeminiText } from "@/lib/ai/gemini"
+import { checkMfaSatisfied } from "@/lib/supabase/mfa"
 import { createClient } from "@/lib/supabase/server"
 
 const BodySchema = z.object({
@@ -33,6 +36,11 @@ export async function POST(
     return NextResponse.json({ error: "Autenticazione richiesta" }, { status: 401 })
   }
 
+  const mfaOk = await checkMfaSatisfied(supabase)
+  if (!mfaOk) {
+    return NextResponse.json({ error: "Verifica MFA richiesta" }, { status: 403 })
+  }
+
   const { data: isOwner, error: ownerErr } = await supabase.rpc("ros_is_owner")
   if (ownerErr || !isOwner) {
     return NextResponse.json({ error: "Accesso riservato al proprietario" }, { status: 403 })
@@ -55,14 +63,15 @@ export async function POST(
   }
 
   const { topic, context: ctxText, platform, forceRefresh } = parsed.data
-  const todayKey = new Date().toISOString().slice(0, 10)
+  const todayKey = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Rome" }).format(new Date())
+  const ctxHash = createHash("sha256").update(ctxText).digest("hex").slice(0, 12)
+  const dailyCacheKey = `daily-brief:${todayKey}:${ctxHash}`
 
   if (action === "daily-brief" && !forceRefresh) {
-    const cacheKey = `daily-brief:${todayKey}`
     const { data: cached } = await supabase
       .from("ros_ai_cache")
       .select("payload, model, expires_at")
-      .eq("cache_key", cacheKey)
+      .eq("cache_key", dailyCacheKey)
       .maybeSingle()
     if (cached && new Date(cached.expires_at).getTime() > Date.now()) {
       const payload = cached.payload as { text?: string }
@@ -106,7 +115,7 @@ export async function POST(
   if (action === "daily-brief") {
     const expiresAt = new Date(Date.now() + 20 * 3_600_000).toISOString()
     await supabase.from("ros_ai_cache").upsert({
-      cache_key: `daily-brief:${todayKey}`,
+      cache_key: dailyCacheKey,
       action: "daily-brief",
       payload: { text: res.text },
       model: res.model,

@@ -56,7 +56,7 @@ export function TrashView() {
     mutationFn: (item: TrashItem) => restoreEntity(item.table, item.id, item.label),
     onSuccess: (_, item) => {
       toast.success(`Ripristinato: ${item.label}`)
-      void queryClient.invalidateQueries()
+      void queryClient.invalidateQueries({ queryKey: ["ros"] })
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Errore ripristino"),
   })
@@ -85,7 +85,7 @@ export function TrashView() {
     onSuccess: (ok) => {
       if (ok) {
         toast.success("Modifica annullata")
-        void queryClient.invalidateQueries()
+        void queryClient.invalidateQueries({ queryKey: ["ros"] })
       } else {
         toast.info("Voce non reversibile automaticamente")
       }

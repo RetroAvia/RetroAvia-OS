@@ -209,7 +209,7 @@ export function OnboardingView() {
       })
       toast.success(`Catalogo RetroAvia pronto (${createdProducts} nuovi prodotti aggiunti con BOM)!`)
       hydratedRowsRef.current = false
-      void queryClient.invalidateQueries()
+      void queryClient.invalidateQueries({ queryKey: ["ros"] })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore import preset")
     } finally {
@@ -353,7 +353,7 @@ export function OnboardingView() {
 
       await supabase.from("ros_settings").update({ onboarding_completed: true }).eq("id", 1)
       toast.success("RetroAvia OS è pronto! Benvenuto nel Command Center.")
-      void queryClient.invalidateQueries()
+      void queryClient.invalidateQueries({ queryKey: ["ros"] })
       router.push("/dashboard")
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore completamento onboarding")

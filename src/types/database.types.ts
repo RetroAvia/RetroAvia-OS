@@ -16,44 +16,62 @@ export type Database = {
     Tables: {
       cadet_subjective_logs: {
         Row: {
+          anxiety_level: number | null
           caffeine_mg: number | null
+          clarity_level: number | null
           created_at: string
           date: string
+          dominant_state: string | null
           energy_level: number | null
           focus_level: number | null
           id: string
           mood: number | null
+          mood_tags: string[]
           muscle_soreness: number | null
           notes: string | null
+          rumination_level: number | null
+          source_app: string
           stress_level: number | null
           updated_at: string
           user_id: string
         }
         ComputedFields: never
         Insert: {
+          anxiety_level?: number | null
           caffeine_mg?: number | null
+          clarity_level?: number | null
           created_at?: string
           date: string
+          dominant_state?: string | null
           energy_level?: number | null
           focus_level?: number | null
           id?: string
           mood?: number | null
+          mood_tags?: string[]
           muscle_soreness?: number | null
           notes?: string | null
+          rumination_level?: number | null
+          source_app?: string
           stress_level?: number | null
           updated_at?: string
           user_id: string
         }
         Update: {
+          anxiety_level?: number | null
           caffeine_mg?: number | null
+          clarity_level?: number | null
           created_at?: string
           date?: string
+          dominant_state?: string | null
           energy_level?: number | null
           focus_level?: number | null
           id?: string
           mood?: number | null
+          mood_tags?: string[]
           muscle_soreness?: number | null
           notes?: string | null
+          rumination_level?: number | null
+          source_app?: string
           stress_level?: number | null
           updated_at?: string
           user_id?: string
@@ -208,6 +226,122 @@ export type Database = {
           user_id?: string
           week_closed?: boolean
           week_start?: string
+        }
+        Relationships: []
+      }
+      os_cross_signals: {
+        Row: {
+          day: string
+          exam_pressure_index: number | null
+          is_deload: boolean
+          mental_readiness: number | null
+          next_exam_days: number | null
+          next_exam_label: string | null
+          post_study_state: string | null
+          recommended_study_cap_pct: number | null
+          recommended_training_mode: string | null
+          recovery_day_active: boolean
+          study_minutes: number
+          study_sessions: number
+          study_target_minutes: number | null
+          updated_at: string
+          user_id: string
+          vitruvian_readiness: number | null
+          workout_rpe: number | null
+        }
+        ComputedFields: never
+        Insert: {
+          day: string
+          exam_pressure_index?: number | null
+          is_deload?: boolean
+          mental_readiness?: number | null
+          next_exam_days?: number | null
+          next_exam_label?: string | null
+          post_study_state?: string | null
+          recommended_study_cap_pct?: number | null
+          recommended_training_mode?: string | null
+          recovery_day_active?: boolean
+          study_minutes?: number
+          study_sessions?: number
+          study_target_minutes?: number | null
+          updated_at?: string
+          user_id?: string
+          vitruvian_readiness?: number | null
+          workout_rpe?: number | null
+        }
+        Update: {
+          day?: string
+          exam_pressure_index?: number | null
+          is_deload?: boolean
+          mental_readiness?: number | null
+          next_exam_days?: number | null
+          next_exam_label?: string | null
+          post_study_state?: string | null
+          recommended_study_cap_pct?: number | null
+          recommended_training_mode?: string | null
+          recovery_day_active?: boolean
+          study_minutes?: number
+          study_sessions?: number
+          study_target_minutes?: number | null
+          updated_at?: string
+          user_id?: string
+          vitruvian_readiness?: number | null
+          workout_rpe?: number | null
+        }
+        Relationships: []
+      }
+      os_thought_parking: {
+        Row: {
+          category: string
+          created_at: string
+          distortion_tag: string | null
+          external_id: string | null
+          id: string
+          intensity: number | null
+          intensity_after: number | null
+          linked_context: string | null
+          next_micro_action: string | null
+          reframe_note: string | null
+          source_app: string
+          status: string
+          thought_text: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          category?: string
+          created_at?: string
+          distortion_tag?: string | null
+          external_id?: string | null
+          id?: string
+          intensity?: number | null
+          intensity_after?: number | null
+          linked_context?: string | null
+          next_micro_action?: string | null
+          reframe_note?: string | null
+          source_app?: string
+          status?: string
+          thought_text: string
+          updated_at?: string
+          user_id?: string
+        }
+        Update: {
+          category?: string
+          created_at?: string
+          distortion_tag?: string | null
+          external_id?: string | null
+          id?: string
+          intensity?: number | null
+          intensity_after?: number | null
+          linked_context?: string | null
+          next_micro_action?: string | null
+          reframe_note?: string | null
+          source_app?: string
+          status?: string
+          thought_text?: string
+          updated_at?: string
+          user_id?: string
         }
         Relationships: []
       }
@@ -1703,6 +1837,7 @@ export type Database = {
           deleted_at: string | null
           description: string
           id: string
+          kofi_message_id: string | null
           notes: string
           occurred_on: string
           order_id: string | null
@@ -1719,6 +1854,7 @@ export type Database = {
           deleted_at?: string | null
           description: string
           id?: string
+          kofi_message_id?: string | null
           notes?: string
           occurred_on?: string
           order_id?: string | null
@@ -1734,6 +1870,7 @@ export type Database = {
           deleted_at?: string | null
           description?: string
           id?: string
+          kofi_message_id?: string | null
           notes?: string
           occurred_on?: string
           order_id?: string | null
@@ -1761,46 +1898,64 @@ export type Database = {
       suit_biometrics: {
         Row: {
           active_calories: number | null
+          active_period_kind: string | null
           created_at: string
           date: string
+          hrv_ms: number | null
           id: string
           raw_data: NonNullable<Json>
           resting_hr: number | null
           sleep_deep_min: number | null
           sleep_rem_min: number | null
           sleep_total_min: number | null
+          source: string | null
           steps: number | null
+          training_fatigue_index: number | null
           updated_at: string
           user_id: string
+          vitruvian_readiness: number | null
+          weight_kg: number | null
         }
         ComputedFields: never
         Insert: {
           active_calories?: number | null
+          active_period_kind?: string | null
           created_at?: string
           date: string
+          hrv_ms?: number | null
           id?: string
           raw_data?: NonNullable<Json>
           resting_hr?: number | null
           sleep_deep_min?: number | null
           sleep_rem_min?: number | null
           sleep_total_min?: number | null
+          source?: string | null
           steps?: number | null
+          training_fatigue_index?: number | null
           updated_at?: string
           user_id: string
+          vitruvian_readiness?: number | null
+          weight_kg?: number | null
         }
         Update: {
           active_calories?: number | null
+          active_period_kind?: string | null
           created_at?: string
           date?: string
+          hrv_ms?: number | null
           id?: string
           raw_data?: NonNullable<Json>
           resting_hr?: number | null
           sleep_deep_min?: number | null
           sleep_rem_min?: number | null
           sleep_total_min?: number | null
+          source?: string | null
           steps?: number | null
+          training_fatigue_index?: number | null
           updated_at?: string
           user_id?: string
+          vitruvian_readiness?: number | null
+          weight_kg?: number | null
         }
         Relationships: []
       }
@@ -1836,6 +1991,7 @@ export type Database = {
         Args: { p_date: string; p_kind: string; p_user_id: string }
         Returns: number
       }
+      os_mfa_satisfied: { Args: Record<PropertyKey, never>; Returns: boolean }
       retroavia_admin_action: {
         Args: { p_action: string; p_payload?: Json; p_pin: string }
         Returns: Json
@@ -1933,6 +2089,11 @@ export type Database = {
         Args: { p_mode: string; p_order_id: string }
         Returns: Json
       }
+      ros_create_order_atomic: {
+        Args: { p_customer?: Json; p_items: Json; p_order: Json }
+        Returns: Json
+      }
+      ros_get_hub_summary: { Args: Record<PropertyKey, never>; Returns: Json }
       ros_get_site_pulse: { Args: { p_days?: number }; Returns: Json }
       ros_is_owner: { Args: Record<PropertyKey, never>; Returns: boolean }
       ros_update_workbench: {

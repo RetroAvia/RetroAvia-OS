@@ -35,6 +35,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
 import { detectCarrier, isShipmentDelayed } from "@/features/shipments/engine/carriers"
+import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
 import { useRosOrders, useRosShipments, useRosSuppliers } from "@/lib/data/workspace-queries"
 import { formatDate } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
@@ -94,11 +95,23 @@ export function ShipmentsView() {
     if (status === "delivered" && s.direction === "outbound" && s.order_id) {
       const linkedOrder = orderMap.get(s.order_id)
       if (linkedOrder && linkedOrder.status !== "delivered" && linkedOrder.status !== "cancelled") {
+        if (!linkedOrder.stock_deducted) {
+          await supabase.rpc("ros_apply_order_stock", { p_order_id: linkedOrder.id, p_mode: "deduct" })
+        }
         const { error: oErr } = await supabase
           .from("ros_orders")
           .update({ status: "delivered", delivered_at: new Date().toISOString() })
           .eq("id", linkedOrder.id)
-        if (!oErr) syncedOrderCode = linkedOrder.order_code
+        if (!oErr) {
+          syncedOrderCode = linkedOrder.order_code
+          await logActivity({
+            entityType: "ros_orders",
+            entityId: linkedOrder.id,
+            action: "status_change",
+            summary: `Ordine ${linkedOrder.order_code}: ${linkedOrder.status} -> delivered (da consegna spedizione)`,
+            beforeData: { status: linkedOrder.status, delivered_at: linkedOrder.delivered_at },
+          })
+        }
       }
     }
 
@@ -107,7 +120,7 @@ export function ShipmentsView() {
       entityId: s.id,
       action: "status_change",
       summary: `Pacco "${s.label}": ${STATUS_LABELS[s.status as ShipmentStatus] ?? s.status} -> ${STATUS_LABELS[status]}`,
-      beforeData: { status: s.status },
+      beforeData: { status: s.status, delivered_at: s.delivered_at },
     })
 
     if (syncedOrderCode) {
@@ -123,13 +136,13 @@ export function ShipmentsView() {
     } else {
       notifyWithUndo(`"${s.label}" -> ${STATUS_LABELS[status]}`, act)
     }
-    void queryClient.invalidateQueries()
+    invalidateRosKeys(queryClient, ROS_KEYS.shipments)
   }
 
   const remove = async (s: RosShipment) => {
     const act = await softDeleteEntity("ros_shipments", s.id, s.label)
     notifyWithUndo(`Pacco "${s.label}" nel cestino`, act)
-    void queryClient.invalidateQueries()
+    invalidateRosKeys(queryClient, ROS_KEYS.shipments)
   }
 
   const copyTracking = async (code: string) => {

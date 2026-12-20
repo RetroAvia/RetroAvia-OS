@@ -148,13 +148,13 @@ export function ViralView() {
   const removeItem = async (item: RosContentItem) => {
     const act = await softDeleteEntity("ros_content_items", item.id, item.title)
     notifyWithUndo(`"${item.title}" spostato nel cestino`, act)
-    void queryClient.invalidateQueries()
+    void queryClient.invalidateQueries({ queryKey: ["ros"] })
   }
 
   const removeHook = async (id: string, text: string) => {
     const act = await softDeleteEntity("ros_hooks", id, text.slice(0, 40))
     notifyWithUndo("Hook spostato nel cestino", act)
-    void queryClient.invalidateQueries()
+    void queryClient.invalidateQueries({ queryKey: ["ros"] })
   }
 
   const removeMetric = async (id: string) => {

@@ -49,6 +49,7 @@ import {
   useRosMaterials,
   useRosProducts,
   useRosSettings,
+  useRosStockMovements,
   useRosSuppliers,
 } from "@/lib/data/workspace-queries"
 import { centsToInput, formatEur, parseEurToCents, todayIso } from "@/lib/format"
@@ -83,11 +84,13 @@ export function InventoryView() {
   const productsQuery = useRosProducts()
   const bomQuery = useRosBomItems()
   const suppliersQuery = useRosSuppliers()
+  const movementsQuery = useRosStockMovements(30)
 
   const materials = materialsQuery.data ?? []
   const products = productsQuery.data ?? []
   const bomItems = bomQuery.data ?? []
   const suppliers = suppliersQuery.data ?? []
+  const movements = movementsQuery.data ?? []
   const settings = settingsQuery.data ?? {
     electricity_cost_per_kwh_cents: 28,
     printer_wattage: 120,
@@ -154,19 +157,19 @@ export function InventoryView() {
   const removeMaterial = async (mat: RosMaterial) => {
     const act = await softDeleteEntity("ros_materials", mat.id, mat.name)
     notifyWithUndo(`"${mat.name}" nel cestino`, act)
-    void queryClient.invalidateQueries()
+    void queryClient.invalidateQueries({ queryKey: ["ros"] })
   }
 
   const removeProduct = async (prod: RosProduct) => {
     const act = await softDeleteEntity("ros_products", prod.id, prod.name)
     notifyWithUndo(`"${prod.name}" nel cestino`, act)
-    void queryClient.invalidateQueries()
+    void queryClient.invalidateQueries({ queryKey: ["ros"] })
   }
 
   const removeSupplier = async (sup: RosSupplier) => {
     const act = await softDeleteEntity("ros_suppliers", sup.id, sup.name)
     notifyWithUndo(`Fornitore "${sup.name}" nel cestino`, act)
-    void queryClient.invalidateQueries()
+    void queryClient.invalidateQueries({ queryKey: ["ros"] })
   }
 
   const createReorderOrder = async (group: SupplierReorderGroup) => {
@@ -208,7 +211,7 @@ export function InventoryView() {
           })
         : null
       notifyWithUndo(`Spesa e pacco in arrivo creati per ${group.supplierName}!`, act)
-      void queryClient.invalidateQueries()
+      void queryClient.invalidateQueries({ queryKey: ["ros"] })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore creazione riordino")
     } finally {
@@ -659,6 +662,32 @@ export function InventoryView() {
         </TabsContent>
       </Tabs>
 
+      {movements.length > 0 && (
+        <details className="glass-card rounded-2xl p-4">
+          <summary className="cursor-pointer font-display text-sm font-semibold text-foreground">
+            Storico movimenti stock ({movements.length} recenti)
+          </summary>
+          <div className="mt-3 max-h-64 overflow-y-auto divide-y divide-border/50 text-xs">
+            {movements.map((mv) => {
+              const mat = materials.find((m) => m.id === mv.material_id)
+              const pos = mv.delta_qty > 0
+              return (
+                <div key={mv.id} className="flex items-center justify-between gap-2 py-2">
+                  <div className="min-w-0 truncate">
+                    <span className="font-medium text-foreground">{mat?.name ?? "Materiale"}</span>
+                    <span className="ml-2 text-muted-foreground">{mv.notes || mv.reason}</span>
+                  </div>
+                  <span className={pos ? "font-mono text-emerald-400" : "font-mono text-crimson"}>
+                    {pos ? "+" : ""}
+                    {mv.delta_qty} {mat?.unit ?? ""}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        </details>
+      )}
+
       <MaterialModal
         key={editMat ? editMat.id : matDialog ? "new-mat" : "closed-mat"}
         open={matDialog}
@@ -667,7 +696,7 @@ export function InventoryView() {
         suppliers={suppliers}
         onSaved={(msg, act) => {
           notifyWithUndo(msg, act)
-          void queryClient.invalidateQueries()
+          void queryClient.invalidateQueries({ queryKey: ["ros"] })
         }}
       />
       <ProductModal
@@ -677,7 +706,7 @@ export function InventoryView() {
         product={editProd}
         onSaved={(msg, act) => {
           notifyWithUndo(msg, act)
-          void queryClient.invalidateQueries()
+          void queryClient.invalidateQueries({ queryKey: ["ros"] })
         }}
       />
       <SupplierModal
@@ -687,7 +716,7 @@ export function InventoryView() {
         supplier={editSup}
         onSaved={(msg, act) => {
           notifyWithUndo(msg, act)
-          void queryClient.invalidateQueries()
+          void queryClient.invalidateQueries({ queryKey: ["ros"] })
         }}
       />
       {bomProduct && (
@@ -697,7 +726,7 @@ export function InventoryView() {
           materials={materials}
           bomItems={bomItems.filter((b) => b.product_id === bomProduct.id)}
           onClose={() => setBomProduct(null)}
-          onChanged={() => void queryClient.invalidateQueries()}
+          onChanged={() => void queryClient.invalidateQueries({ queryKey: ["ros"] })}
         />
       )}
     </div>

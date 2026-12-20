@@ -220,7 +220,7 @@ export function CommandPalette() {
         onDone={(msg, activity) => {
           closeQuickAction()
           notifyWithUndo(msg, activity)
-          void queryClient.invalidateQueries()
+          void queryClient.invalidateQueries({ queryKey: ["ros"] })
         }}
       />
     </>
@@ -272,62 +272,34 @@ function QuickActionModal({
         const selectedProd = products.find((p) => p.id === productId)
         const resolvedName = title.trim() || selectedProd?.name || "Ordine custom RetroAvia"
 
-        let customerId: string | null = null
-        if (customerName.trim()) {
-          const { data: cust, error: custErr } = await supabase
-            .from("ros_customers")
-            .insert({ name: customerName.trim(), channel })
-            .select("id")
-            .single()
-          if (custErr) throw new Error(custErr.message)
-          customerId = cust?.id ?? null
-        }
         const ch = channels.find((c) => c.id === channel)
         const feeCents = ch ? Math.round((cents * ch.feePct) / 100) + ch.fixedFeeCents : 0
-        const { data: order, error } = await supabase
-          .from("ros_orders")
-          .insert({
+        const { data: created, error } = await supabase.rpc("ros_create_order_atomic", {
+          p_order: {
             order_code: orderCode,
-            customer_id: customerId,
+            customer_id: null,
             channel,
             status: "new",
             subtotal_cents: cents,
             platform_fee_cents: feeCents,
-            net_profit_cents: cents - feeCents,
             notes: notes.trim(),
-          })
-          .select("*")
-          .single()
-        if (error || !order) throw new Error(error?.message ?? "Errore creazione ordine")
-
-        const { error: itemErr } = await supabase.from("ros_order_items").insert({
-          order_id: order.id,
-          product_id: selectedProd?.id ?? null,
-          product_name_snapshot: resolvedName,
-          qty: 1,
-          unit_price_cents: cents,
-          custom_theme: theme.trim(),
+            occurred_on: todayIso(),
+            record_income: true,
+          },
+          p_items: [
+            {
+              product_id: selectedProd?.id ?? null,
+              product_name_snapshot: resolvedName,
+              qty: 1,
+              unit_price_cents: cents,
+              custom_theme: theme.trim(),
+            },
+          ],
+          p_customer: customerName.trim() ? { name: customerName.trim(), channel } : null,
         })
-        if (itemErr) throw new Error(itemErr.message)
-
-        const { error: txErr } = await supabase.from("ros_transactions").insert({
-          type: "income",
-          category: channel === "kofi" ? "kofi" : "sale",
-          amount_cents: cents,
-          channel,
-          order_id: order.id,
-          occurred_on: todayIso(),
-          description: `Vendita ${orderCode}: ${resolvedName}`,
-        })
-        if (txErr) throw new Error(txErr.message)
-
-        const act = await logActivity({
-          entityType: "ros_orders",
-          entityId: order.id,
-          action: "create",
-          summary: `Vendita rapida ${orderCode} (${resolvedName})`,
-        })
-        onDone(`Vendita ${orderCode} registrata`, act)
+        if (error || !created) throw new Error(error?.message ?? "Errore creazione ordine")
+        const resObj = created as { order_code: string }
+        onDone(`Vendita ${resObj.order_code} registrata`, null)
       } else if (kind === "expense") {
         const cents = parseEurToCents(amount)
         if (cents <= 0) {
