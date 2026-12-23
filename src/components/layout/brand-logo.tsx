@@ -24,10 +24,10 @@ export function BrandLogo({ collapsed = false, className }: { collapsed?: boolea
       </span>
       {!collapsed && (
         <div className="min-w-0 leading-none">
-          <p className="font-display text-sm font-bold tracking-tight text-foreground">
+          <p className="whitespace-nowrap font-display text-sm font-bold tracking-tight text-foreground">
             RetroAvia <span className="brand-gradient-text">OS</span>
           </p>
-          <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.22em] text-muted-foreground">
+          <p className="mt-0.5 whitespace-nowrap font-mono text-[9px] uppercase tracking-[0.22em] text-muted-foreground">
             Command Center
           </p>
         </div>

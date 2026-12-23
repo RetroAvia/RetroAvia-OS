@@ -72,12 +72,13 @@ export function Topbar() {
   return (
     <header className="glass-strong sticky top-3 z-30 flex h-14 items-center justify-between gap-3 rounded-2xl px-3 sm:px-4">
       <div className="flex items-center gap-2.5">
-        <div className="flex items-center gap-2 lg:hidden">
+        <div className="flex shrink-0 items-center gap-2 lg:hidden">
           <Button variant="ghost" size="icon-sm" onClick={() => setMobileMenuOpen(true)} aria-label="Apri menu">
             <Menu className="size-4" />
           </Button>
-          <Link href="/dashboard">
-            <BrandLogo />
+          <Link href="/dashboard" aria-label="RetroAvia OS Home" className="shrink-0">
+            <BrandLogo collapsed className="sm:hidden" />
+            <BrandLogo className="hidden sm:flex" />
           </Link>
         </div>
 
@@ -101,7 +102,7 @@ export function Topbar() {
         <kbd className="shrink-0 rounded-md border border-border bg-background/80 px-1.5 py-0.5 font-mono text-[10px]">Ctrl+K</kbd>
       </button>
 
-      <div className="flex items-center gap-1.5 sm:gap-2">
+      <div className="flex shrink-0 items-center gap-1 sm:gap-2">
         <Button
           variant="ghost"
           size="icon-sm"
@@ -127,20 +128,27 @@ export function Topbar() {
           </Button>
         )}
 
-        <Button variant="brand" size="sm" onClick={() => openQuickAction("sale")}>
-          <Plus className="size-3.5" />
+        <Button
+          variant="brand"
+          size="sm"
+          onClick={() => openQuickAction("sale")}
+          aria-label="Vendita Rapida"
+          className="size-9 px-0 sm:h-8 sm:w-auto sm:px-3"
+        >
+          <Plus className="size-4 sm:size-3.5" />
           <span className="hidden sm:inline">Vendita Rapida</span>
         </Button>
 
         <Button
           variant="outline"
-          size="sm"
+          size="icon-sm"
           onClick={() => setGuideOpen(true)}
           aria-label="Apri guida semplice e regole Zero P.IVA"
           title="Guida semplice e regole Zero P.IVA"
+          className="md:h-8 md:w-auto md:px-3"
         >
           <HelpCircle className="size-3.5 text-gold" />
-          <span className="hidden md:inline">Guida</span>
+          <span className="hidden md:inline md:text-xs">Guida</span>
         </Button>
 
         <Button

@@ -90,7 +90,7 @@
   --input: rgba(252, 247, 240, 0.12);
   --ring: #f2bc52;
 
-  --scrollbar-thumb: #7b6959;
+  --scrollbar-thumb: #6e5d4f;
   --scrollbar-track: #0d0a08;
 
   --ra-gold: #f2bc52;
@@ -246,11 +246,13 @@
   background: linear-gradient(90deg, #d92d34, #f2bc52);
 }
 
-.brand-cta {
-  background: linear-gradient(108deg, #e35d3b 0%, #f1a742 46%, #f6cc68 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    0 6px 18px -8px rgba(242, 188, 82, 0.55);
+@layer components {
+  .brand-cta {
+    background: linear-gradient(108deg, #e35d3b 0%, #f1a742 46%, #f6cc68 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.28),
+      0 6px 18px -8px rgba(242, 188, 82, 0.55);
+  }
 }
 
 .brand-gradient-text {
