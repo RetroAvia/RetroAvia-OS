@@ -1,28 +1,65 @@
 "use client"
 
-import { HelpCircle, LogOut, Menu, Moon, Plus, Search, Sun, X } from "lucide-react"
+import { HelpCircle, LogOut, Menu, Moon, Plus, Search, Sun, Undo2, X } from "lucide-react"
 import { useTheme } from "next-themes"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
 import { BrandLogo } from "@/components/layout/brand-logo"
 import { GlossaryDialog } from "@/components/layout/glossary-dialog"
 import { useNavBadges } from "@/components/layout/sidebar"
 import { Button } from "@/components/ui/button"
-import { isActivePath, MOBILE_PRIMARY_NAV, NAV_GROUPS, SYSTEM_ITEMS } from "@/config/nav"
+import { ALL_NAV_ITEMS, isActivePath, MOBILE_PRIMARY_NAV, NAV_GROUPS, SYSTEM_ITEMS } from "@/config/nav"
+import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
 import { createClient } from "@/lib/supabase/client"
 import { cn } from "@/lib/utils"
 import { useUiStore } from "@/stores/ui-store"
+import { useUndoStore } from "@/stores/undo-store"
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true
+  if (target.isContentEditable) return true
+  return false
+}
 
 export function Topbar() {
   const { resolvedTheme, setTheme } = useTheme()
+  const pathname = usePathname()
   const router = useRouter()
   const setCommandPaletteOpen = useUiStore((s) => s.setCommandPaletteOpen)
   const openQuickAction = useUiStore((s) => s.openQuickAction)
   const setMobileMenuOpen = useUiStore((s) => s.setMobileMenuOpen)
+  const lastUndo = useUndoStore((s) => s.lastUndo)
+  const { runLastUndo } = useUndoToast()
   const [guideOpen, setGuideOpen] = useState(false)
+  const [undoing, setUndoing] = useState(false)
+
+  const activeNav = ALL_NAV_ITEMS.find((item) => isActivePath(pathname, item.href))
+  const ActiveIcon = activeNav?.icon
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
+        if (isEditableElement(e.target)) return
+        if (!useUndoStore.getState().lastUndo) return
+        e.preventDefault()
+        setUndoing(true)
+        void runLastUndo().finally(() => setUndoing(false))
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [runLastUndo])
+
+  const handleQuickUndo = () => {
+    if (undoing || !lastUndo) return
+    setUndoing(true)
+    void runLastUndo().finally(() => setUndoing(false))
+  }
 
   const handleLogout = async () => {
     const supabase = createClient()
@@ -34,25 +71,34 @@ export function Topbar() {
 
   return (
     <header className="glass-strong sticky top-3 z-30 flex h-14 items-center justify-between gap-3 rounded-2xl px-3 sm:px-4">
-      <div className="flex items-center gap-2 lg:hidden">
-        <Button variant="ghost" size="icon-sm" onClick={() => setMobileMenuOpen(true)} aria-label="Apri menu">
-          <Menu className="size-4" />
-        </Button>
-        <Link href="/dashboard">
-          <BrandLogo />
-        </Link>
+      <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 lg:hidden">
+          <Button variant="ghost" size="icon-sm" onClick={() => setMobileMenuOpen(true)} aria-label="Apri menu">
+            <Menu className="size-4" />
+          </Button>
+          <Link href="/dashboard">
+            <BrandLogo />
+          </Link>
+        </div>
+
+        {activeNav && ActiveIcon && (
+          <div className="hidden items-center gap-2 rounded-xl border border-border/70 bg-secondary/45 px-2.5 py-1.5 text-xs xl:flex">
+            <ActiveIcon className="size-3.5 text-gold" />
+            <span className="font-medium text-foreground">{activeNav.label}</span>
+          </div>
+        )}
       </div>
 
       <button
         type="button"
         onClick={() => setCommandPaletteOpen(true)}
-        className="surface-inset hidden h-9 max-w-sm flex-1 cursor-pointer items-center justify-between gap-2 rounded-xl px-3 text-xs text-muted-foreground transition-colors hover:border-gold/35 hover:text-foreground sm:flex"
+        className="surface-inset hidden h-9 max-w-md flex-1 cursor-pointer items-center justify-between gap-2 rounded-xl px-3 text-xs text-muted-foreground transition-colors hover:border-gold/35 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex"
       >
-        <span className="flex items-center gap-2">
-          <Search className="size-3.5" />
-          Cerca o lancia azione rapida...
+        <span className="flex items-center gap-2 truncate">
+          <Search className="size-3.5 shrink-0 text-gold" />
+          <span className="truncate">Cerca ordini, pezzi, clienti o azioni...</span>
         </span>
-        <kbd className="rounded-md border border-border bg-background/80 px-1.5 py-0.5 font-mono text-[10px]">Ctrl+K</kbd>
+        <kbd className="shrink-0 rounded-md border border-border bg-background/80 px-1.5 py-0.5 font-mono text-[10px]">Ctrl+K</kbd>
       </button>
 
       <div className="flex items-center gap-1.5 sm:gap-2">
@@ -65,6 +111,21 @@ export function Topbar() {
         >
           <Search className="size-4" />
         </Button>
+
+        {lastUndo && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleQuickUndo}
+            disabled={undoing}
+            title={`Annulla: ${lastUndo.summary} (Ctrl+Z)`}
+            aria-label={`Annulla ultima azione: ${lastUndo.summary}`}
+            className="border-gold/35 text-gold hover:bg-gold/12 hover:text-gold"
+          >
+            <Undo2 className="size-3.5" />
+            <span className="hidden md:inline">Annulla</span>
+          </Button>
+        )}
 
         <Button variant="brand" size="sm" onClick={() => openQuickAction("sale")}>
           <Plus className="size-3.5" />
@@ -107,6 +168,17 @@ export function MobileNav() {
   const setMobileMenuOpen = useUiStore((s) => s.setMobileMenuOpen)
   const badges = useNavBadges()
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMobileMenuOpen(false)
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [mobileMenuOpen, setMobileMenuOpen])
+
   return (
     <>
       <nav
@@ -143,7 +215,12 @@ export function MobileNav() {
       </nav>
 
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
+        <div
+          className="fixed inset-0 z-50 lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu di navigazione"
+        >
           <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setMobileMenuOpen(false)} />
           <div className="glass-strong relative flex h-full w-72 max-w-[85vw] flex-col p-4">
             <div className="flex items-center justify-between pb-4">
@@ -168,10 +245,13 @@ export function MobileNav() {
                         href={item.href}
                         onClick={() => setMobileMenuOpen(false)}
                         className={cn(
-                          "flex h-10 items-center gap-3 rounded-xl px-3 text-sm",
+                          "relative flex h-10 items-center gap-3 rounded-xl px-3 text-sm",
                           active ? "border border-gold/30 bg-gold/12 font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
                         )}
                       >
+                        {active && (
+                          <span aria-hidden="true" className="brand-gradient absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full" />
+                        )}
                         <Icon className={cn("size-4 shrink-0", active && "text-gold")} />
                         <span className="min-w-0 flex-1 truncate">{item.label}</span>
                         {badge && (
@@ -203,10 +283,13 @@ export function MobileNav() {
                       href={item.href}
                       onClick={() => setMobileMenuOpen(false)}
                       className={cn(
-                        "flex h-10 items-center gap-3 rounded-xl px-3 text-sm",
+                        "relative flex h-10 items-center gap-3 rounded-xl px-3 text-sm",
                         active ? "border border-gold/30 bg-gold/12 font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
                       )}
                     >
+                      {active && (
+                        <span aria-hidden="true" className="brand-gradient absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full" />
+                      )}
                       <Icon className={cn("size-4", active && "text-gold")} />
                       <span>{item.label}</span>
                     </Link>

@@ -6,6 +6,7 @@ import { useMemo, useState } from "react"
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { toast } from "sonner"
 
+import { ChartTooltip } from "@/components/shared/chart-tooltip"
 import { GlassCard } from "@/components/shared/glass-card"
 import { InfoTip } from "@/components/shared/info-tip"
 import { KpiCard } from "@/components/shared/kpi-card"
@@ -25,6 +26,7 @@ import { buildSupplierReorderCart } from "@/features/inventory/engine/bom"
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
 import { downloadTextFile, toCsv } from "@/lib/csv"
+import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
 import {
   useRosMaterials,
   useRosOrders,
@@ -127,7 +129,7 @@ export function FinanceView() {
   const remove = async (tx: RosTransaction) => {
     const act = await softDeleteEntity("ros_transactions", tx.id, tx.description)
     notifyWithUndo(`Movimento "${tx.description}" nel cestino`, act)
-    void queryClient.invalidateQueries({ queryKey: ["ros"] })
+    invalidateRosKeys(queryClient, ROS_KEYS.finance)
   }
 
   if (txQuery.isLoading || settingsQuery.isLoading) return <LoadingSkeleton rows={5} />
@@ -141,6 +143,7 @@ export function FinanceView() {
 
   const visibleTx = showAllTx ? filteredTx : filteredTx.slice(0, 60)
   const totalChannelIncome = Math.max(1, summary.channelBreakdown.reduce((a, c) => a + c.incomeCents, 0))
+  const totalExpenseCat = Math.max(1, summary.expenseByCategory.reduce((a, c) => a + c.expenseCents, 0))
 
   return (
     <div className="space-y-6">
@@ -266,10 +269,10 @@ export function FinanceView() {
                 <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" />
                 <XAxis dataKey="label" stroke="var(--chart-axis)" fontSize={12} />
                 <YAxis stroke="var(--chart-axis)" fontSize={12} />
-                <Tooltip contentStyle={{ backgroundColor: "var(--popover)", borderColor: "var(--border)", borderRadius: "12px", fontSize: "12px" }} />
-                <Bar dataKey="entrate" name="Entrate €" fill="#f2bc52" radius={[6, 6, 0, 0]} />
-                <Bar dataKey="uscite" name="Spese €" fill="#d92d34" radius={[6, 6, 0, 0]} />
-                <Line type="monotone" dataKey="netto" name="Guadagno netto €" stroke="#22d3ee" strokeWidth={2.5} dot={{ r: 3 }} />
+                <Tooltip content={<ChartTooltip currency />} />
+                <Bar dataKey="entrate" name="Entrate" fill="#f2bc52" radius={[6, 6, 0, 0]} />
+                <Bar dataKey="uscite" name="Spese" fill="#d92d34" radius={[6, 6, 0, 0]} />
+                <Line type="monotone" dataKey="netto" name="Guadagno netto" stroke="#22d3ee" strokeWidth={2.5} dot={{ r: 3 }} />
               </ComposedChart>
             </ResponsiveContainer>
           </div>
@@ -303,33 +306,70 @@ export function FinanceView() {
         </GlassCard>
       </div>
 
-      {/* Entrate per Canale */}
-      {summary.channelBreakdown.length > 0 && (
-        <GlassCard className="space-y-3">
-          <div className="flex items-center gap-2">
-            <BarChart3 className="size-4 text-cyan" />
-            <h2 className="font-display text-base font-semibold">Entrate per Canale</h2>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {summary.channelBreakdown.map((ch) => {
-              const pct = Math.round((ch.incomeCents / totalChannelIncome) * 100)
-              return (
-                <div key={ch.channel} className="surface-inset space-y-1.5 rounded-xl p-3">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium">{channelLabelMap.get(ch.channel) ?? ch.channel}</span>
-                    <span className="font-mono text-gold tabular-nums">{formatEur(ch.incomeCents)}</span>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
-                    <div className="brand-gradient h-full transition-all" style={{ width: `${pct}%` }} />
-                  </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    {pct}% del totale · {ch.count} {ch.count === 1 ? "entrata" : "entrate"}
-                  </p>
-                </div>
-              )
-            })}
-          </div>
-        </GlassCard>
+      {/* Entrate per Canale & Spese per Categoria */}
+      {(summary.channelBreakdown.length > 0 || summary.expenseByCategory.length > 0) && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <GlassCard className="space-y-3">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="size-4 text-cyan" />
+              <h2 className="font-display text-base font-semibold">Entrate per Canale</h2>
+            </div>
+            {summary.channelBreakdown.length === 0 ? (
+              <p className="py-4 text-xs text-muted-foreground">Nessuna entrata registrata.</p>
+            ) : (
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {summary.channelBreakdown.map((ch) => {
+                  const pct = Math.round((ch.incomeCents / totalChannelIncome) * 100)
+                  return (
+                    <div key={ch.channel} className="surface-inset space-y-1.5 rounded-xl p-3">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="truncate font-medium">{channelLabelMap.get(ch.channel) ?? ch.channel}</span>
+                        <span className="font-mono text-gold tabular-nums">{formatEur(ch.incomeCents)}</span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                        <div className="brand-gradient h-full transition-all" style={{ width: `${pct}%` }} />
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        {pct}% del totale · {ch.count} {ch.count === 1 ? "entrata" : "entrate"}
+                      </p>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </GlassCard>
+
+          <GlassCard className="space-y-3">
+            <div className="flex items-center gap-2">
+              <ArrowDownRight className="size-4 text-crimson" />
+              <h2 className="font-display text-base font-semibold">Spese per Categoria</h2>
+            </div>
+            {summary.expenseByCategory.length === 0 ? (
+              <p className="py-4 text-xs text-muted-foreground">Nessuna spesa registrata.</p>
+            ) : (
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {summary.expenseByCategory.map((row) => {
+                  const pct = Math.round((row.expenseCents / totalExpenseCat) * 100)
+                  const label = TX_CATEGORY_LABELS[row.category as TransactionCategory] ?? row.category
+                  return (
+                    <div key={row.category} className="surface-inset space-y-1.5 rounded-xl p-3">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="truncate font-medium">{label}</span>
+                        <span className="font-mono text-crimson tabular-nums">{formatEur(row.expenseCents)}</span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                        <div className="h-full bg-gradient-to-r from-crimson to-gold transition-all" style={{ width: `${pct}%` }} />
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        {pct}% delle spese · {row.count} {row.count === 1 ? "movimento" : "movimenti"}
+                      </p>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </GlassCard>
+        </div>
       )}
 
       <GlassCard className="space-y-4">

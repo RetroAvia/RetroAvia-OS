@@ -22,6 +22,7 @@ import { checkBrandCompliance } from "@/config/retroavia-presets"
 import { computeProductUnitCost, computeTargetPriceForNetMargin } from "@/features/inventory/engine/bom"
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
+import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
 import {
   useRosBomItems,
   useRosCustomers,
@@ -137,13 +138,13 @@ export function ChannelsView() {
   const removeTemplate = async (t: RosTemplate) => {
     const act = await softDeleteEntity("ros_templates", t.id, t.title)
     notifyWithUndo(`Risposta "${t.title}" nel cestino`, act)
-    void queryClient.invalidateQueries({ queryKey: ["ros"] })
+    invalidateRosKeys(queryClient, ROS_KEYS.channels)
   }
 
   const removeCustomer = async (c: RosCustomer) => {
     const act = await softDeleteEntity("ros_customers", c.id, c.name)
     notifyWithUndo(`Contatto "${c.name}" nel cestino`, act)
-    void queryClient.invalidateQueries({ queryKey: ["ros"] })
+    invalidateRosKeys(queryClient, ROS_KEYS.channels)
   }
 
   const selCh = channels.find((c) => c.id === selectedChannelId) ?? {

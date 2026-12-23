@@ -3,6 +3,7 @@
 import { useQueryClient } from "@tanstack/react-query"
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   Ban,
   CheckCircle2,
@@ -36,12 +37,15 @@ import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { buildOccasionalReceiptText } from "@/features/finance/engine/compliance"
+import { computeProductUnitCost } from "@/features/inventory/engine/bom"
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
 import { detectCarrier } from "@/features/shipments/engine/carriers"
 import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
 import {
+  useRosBomItems,
   useRosCustomers,
+  useRosMaterials,
   useRosOrderItems,
   useRosOrders,
   useRosProducts,
@@ -53,12 +57,19 @@ import { createClient } from "@/lib/supabase/client"
 import { safeExternalUrl } from "@/lib/utils"
 import { parseChannels, type OrderStatus, type RosOrder, type RosShipment } from "@/types/domain"
 
-const COLUMNS: Array<{ status: OrderStatus; label: string; short: string; next: OrderStatus | null; nextLabel: string }> = [
-  { status: "new", label: "Nuovo Ordine", short: "Nuovi", next: "in_progress", nextLabel: "Inizia" },
-  { status: "in_progress", label: "In Lavorazione", short: "Lavoro", next: "packed", nextLabel: "Imballa" },
-  { status: "packed", label: "Imballato", short: "Pronti", next: "shipped", nextLabel: "Spedisci" },
-  { status: "shipped", label: "Spedito", short: "Spediti", next: "delivered", nextLabel: "Arrivato" },
-  { status: "delivered", label: "Consegnato", short: "Fatti", next: null, nextLabel: "" },
+const COLUMNS: Array<{
+  status: OrderStatus
+  label: string
+  short: string
+  prev: OrderStatus | null
+  next: OrderStatus | null
+  nextLabel: string
+}> = [
+  { status: "new", label: "Nuovo Ordine", short: "Nuovi", prev: null, next: "in_progress", nextLabel: "Inizia" },
+  { status: "in_progress", label: "In Lavorazione", short: "Lavoro", prev: "new", next: "packed", nextLabel: "Imballa" },
+  { status: "packed", label: "Imballato", short: "Pronti", prev: "in_progress", next: "shipped", nextLabel: "Spedisci" },
+  { status: "shipped", label: "Spedito", short: "Spediti", prev: "packed", next: "delivered", nextLabel: "Arrivato" },
+  { status: "delivered", label: "Consegnato", short: "Fatti", prev: "shipped", next: null, nextLabel: "" },
 ]
 
 const STATUS_OPTIONS: Array<{ value: OrderStatus; label: string }> = [
@@ -80,6 +91,8 @@ export function OrdersView() {
   const itemsQuery = useRosOrderItems()
   const customersQuery = useRosCustomers()
   const productsQuery = useRosProducts()
+  const materialsQuery = useRosMaterials()
+  const bomQuery = useRosBomItems()
   const settingsQuery = useRosSettings()
   const shipmentsQuery = useRosShipments()
 
@@ -87,8 +100,16 @@ export function OrdersView() {
   const orderItems = itemsQuery.data ?? []
   const customers = customersQuery.data ?? []
   const products = productsQuery.data ?? []
+  const materials = materialsQuery.data ?? []
+  const bomItems = bomQuery.data ?? []
   const shipments = shipmentsQuery.data ?? []
-  const channels = parseChannels(settingsQuery.data?.default_channels)
+  const settings = settingsQuery.data ?? {
+    electricity_cost_per_kwh_cents: 28,
+    printer_wattage: 120,
+    filament_cost_per_kg_cents: 2000,
+    default_channels: [],
+  }
+  const channels = parseChannels(settings.default_channels)
 
   const [newOpen, setNewOpen] = useState(false)
   const [editOrder, setEditOrder] = useState<RosOrder | null>(null)
@@ -98,6 +119,8 @@ export function OrdersView() {
   const [search, setSearch] = useState("")
   const [channelFilter, setChannelFilter] = useState("all")
   const [mobileStatus, setMobileStatus] = useState<OrderStatus>("new")
+  const [draggedOrderId, setDraggedOrderId] = useState<string | null>(null)
+  const [dragOverStatus, setDragOverStatus] = useState<OrderStatus | null>(null)
 
   const itemsByOrder = useMemo(() => {
     const map = new Map<string, typeof orderItems>()
@@ -232,7 +255,7 @@ export function OrdersView() {
       await supabase.from("ros_transactions").update({ deleted_at: new Date().toISOString() }).eq("order_id", order.id)
       const act = await softDeleteEntity("ros_orders", order.id, order.order_code)
       notifyWithUndo(`Ordine ${order.order_code} nel cestino (pezzi ripristinati)`, act)
-      void queryClient.invalidateQueries({ queryKey: ["ros"] })
+      invalidateRosKeys(queryClient, ROS_KEYS.orders)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore eliminazione")
     }
@@ -242,6 +265,21 @@ export function OrdersView() {
 
   const visibleCancelled = filteredOrders.filter((o) => o.status === "cancelled")
 
+  const handleColumnDrop = (targetStatus: OrderStatus, e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    const droppedId = e.dataTransfer.getData("text/plain") || draggedOrderId
+    setDragOverStatus(null)
+    setDraggedOrderId(null)
+    if (!droppedId) return
+    const order = orders.find((o) => o.id === droppedId)
+    if (!order || order.status === targetStatus) return
+    if (targetStatus === "shipped") {
+      setShipOrder(order)
+    } else {
+      void moveOrder(order, targetStatus)
+    }
+  }
+
   const renderOrderCard = (order: RosOrder, col: (typeof COLUMNS)[number]) => {
     const items = itemsByOrder.get(order.id) ?? []
     const cust = order.customer_id ? customerMap.get(order.customer_id) : null
@@ -250,9 +288,27 @@ export function OrdersView() {
     const isOverdue = Boolean(
       order.due_date && order.due_date <= today && order.status !== "delivered" && order.status !== "cancelled",
     )
+    const computedNetCents =
+      order.net_profit_cents !== 0 || order.materials_cost_cents > 0 || order.shipping_cost_cents > 0 || order.platform_fee_cents > 0
+        ? order.net_profit_cents
+        : order.subtotal_cents + order.shipping_charged_cents - order.shipping_cost_cents - order.platform_fee_cents - order.materials_cost_cents
+    const isDragging = draggedOrderId === order.id
 
     return (
-      <GlassCard key={order.id} className={`space-y-2.5 p-3.5 ${isOverdue ? "border-crimson/45 bg-crimson/5" : ""}`}>
+      <GlassCard
+        key={order.id}
+        draggable
+        onDragStart={(e) => {
+          setDraggedOrderId(order.id)
+          e.dataTransfer.effectAllowed = "move"
+          e.dataTransfer.setData("text/plain", order.id)
+        }}
+        onDragEnd={() => {
+          setDraggedOrderId(null)
+          setDragOverStatus(null)
+        }}
+        className={`cursor-grab space-y-2.5 p-3.5 transition-all active:cursor-grabbing ${isOverdue ? "border-crimson/45 bg-crimson/5" : ""} ${isDragging ? "scale-[0.98] opacity-55 ring-2 ring-gold/60" : ""}`}
+      >
         <div className="flex items-start justify-between gap-2">
           <span className="font-mono text-xs font-bold text-gold">{order.order_code}</span>
           <Badge variant="outline" className="text-[10px]">
@@ -263,9 +319,19 @@ export function OrdersView() {
           <p className="text-sm font-medium leading-snug">{items[0]?.product_name_snapshot ?? "Ordine personalizzato"}</p>
           {cust && <p className="text-xs text-muted-foreground">{cust.name}</p>}
           {items[0]?.custom_theme && <p className="text-[11px] text-cyan">Tema: {items[0].custom_theme}</p>}
+          {order.notes?.trim() && (
+            <p className="truncate text-[11px] text-muted-foreground/80" title={order.notes}>
+              {order.notes}
+            </p>
+          )}
         </div>
-        <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
-          <span className="font-medium text-foreground/90">{formatEur(order.subtotal_cents)}</span>
+        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground tabular-nums">
+          <div className="flex items-center gap-1.5">
+            <span className="font-medium text-foreground/90">{formatEur(order.subtotal_cents)}</span>
+            <Badge variant={computedNetCents >= 0 ? "emerald" : "crimson"} className="px-1.5 py-0 font-mono text-[10px]">
+              Netto {formatEur(computedNetCents)}
+            </Badge>
+          </div>
           {order.due_date && (
             <span className={`flex items-center gap-1 ${isOverdue ? "font-semibold text-crimson" : ""}`}>
               <Clock className="size-3" /> {formatRelativeDays(order.due_date)}
@@ -285,6 +351,18 @@ export function OrdersView() {
           </div>
         )}
         <div className="flex flex-wrap items-center gap-1 pt-1">
+          {col.prev && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="size-7"
+              title="Torna allo step precedente"
+              aria-label="Torna allo step precedente"
+              onClick={() => void moveOrder(order, col.prev!)}
+            >
+              <ArrowLeft className="size-3.5" />
+            </Button>
+          )}
           {col.next && (
             <Button
               variant="brand"
@@ -429,8 +507,25 @@ export function OrdersView() {
             {COLUMNS.map((col) => {
               const colOrders = filteredOrders.filter((o) => o.status === col.status)
               const hiddenOnMobile = col.status !== mobileStatus ? "hidden lg:flex" : "flex"
+              const isDropTarget = dragOverStatus === col.status
               return (
-                <div key={col.status} className={`surface-inset min-h-[260px] flex-col gap-3 rounded-2xl p-3 ${hiddenOnMobile}`}>
+                <div
+                  key={col.status}
+                  onDragOver={(e) => {
+                    e.preventDefault()
+                    e.dataTransfer.dropEffect = "move"
+                    if (dragOverStatus !== col.status) setDragOverStatus(col.status)
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDragOverStatus((cur) => (cur === col.status ? null : cur))
+                    }
+                  }}
+                  onDrop={(e) => handleColumnDrop(col.status, e)}
+                  className={`surface-inset min-h-[260px] flex-col gap-3 rounded-2xl p-3 transition-colors ${hiddenOnMobile} ${
+                    isDropTarget ? "border-gold/60 bg-gold/8 ring-1 ring-gold/40" : ""
+                  }`}
+                >
                   <div className="flex items-center justify-between px-1">
                     <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                       {col.label}
@@ -439,7 +534,9 @@ export function OrdersView() {
                   </div>
                   <div className="flex flex-1 flex-col gap-2.5">
                     {colOrders.length === 0 ? (
-                      <p className="py-8 text-center text-xs text-muted-foreground/70">Nessun ordine qui</p>
+                      <p className="py-8 text-center text-xs text-muted-foreground/70">
+                        {isDropTarget ? "Rilascia qui" : "Nessun ordine qui"}
+                      </p>
                     ) : (
                       colOrders.map((order) => renderOrderCard(order, col))
                     )}
@@ -474,6 +571,9 @@ export function OrdersView() {
         products={products}
         customers={customers}
         channels={channels}
+        bomItems={bomItems}
+        materials={materials}
+        settings={settings}
         onCreated={(msg, act) => {
           notifyWithUndo(msg, act)
           invalidateRosKeys(queryClient, ROS_KEYS.orders)
@@ -866,13 +966,19 @@ function NewOrderModal({
   products,
   customers,
   channels,
+  bomItems,
+  materials,
+  settings,
   onCreated,
 }: {
   open: boolean
   onOpenChange: (o: boolean) => void
-  products: Array<{ id: string; name: string; base_price_cents: number }>
+  products: Array<import("@/types/domain").RosProduct>
   customers: Array<{ id: string; name: string }>
   channels: Array<{ id: string; label: string; feePct: number; fixedFeeCents: number }>
+  bomItems: Array<import("@/types/domain").RosBomItem>
+  materials: Array<import("@/types/domain").RosMaterial>
+  settings: Pick<import("@/types/domain").RosSettings, "electricity_cost_per_kwh_cents" | "printer_wattage" | "filament_cost_per_kg_cents">
   onCreated: (msg: string, act: Awaited<ReturnType<typeof logActivity>>) => void
 }) {
   const [productId, setProductId] = useState("")
@@ -896,14 +1002,18 @@ function NewOrderModal({
   const scCost = parseEurToCents(shipCost)
   const ch = channels.find((c) => c.id === channel)
   const feeCents = ch ? Math.round((subtotal * ch.feePct) / 100) + ch.fixedFeeCents : 0
-  const estNetCents = subtotal + scCharged - scCost - feeCents
+  const selectedProduct = products.find((p) => p.id === productId)
+  const materialsCostCents = selectedProduct
+    ? computeProductUnitCost(selectedProduct, bomItems, materials, settings).totalUnitCostCents * q
+    : 0
+  const estNetCents = subtotal + scCharged - scCost - feeCents - materialsCostCents
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Nuovo Ordine</DialogTitle>
-          <DialogDescription>Collega un prodotto del catalogo per scalare i materiali in automatico.</DialogDescription>
+          <DialogDescription>Collega un prodotto del catalogo per calcolare il costo BOM reale e scalare i materiali in automatico.</DialogDescription>
         </DialogHeader>
         <form
           className="space-y-3"
@@ -917,7 +1027,7 @@ function NewOrderModal({
             try {
               const supabase = createClient()
               const code = generateOrderCode()
-              const prod = products.find((p) => p.id === productId)
+              const resolvedName = customName.trim() || selectedProduct?.name || "Prodotto personalizzato"
               const { data: created, error } = await supabase.rpc("ros_create_order_atomic", {
                 p_order: {
                   order_code: code,
@@ -929,7 +1039,7 @@ function NewOrderModal({
                   shipping_charged_cents: scCharged,
                   shipping_cost_cents: scCost,
                   platform_fee_cents: feeCents,
-                  materials_cost_cents: 0,
+                  materials_cost_cents: materialsCostCents,
                   notes: notes.trim(),
                   occurred_on: todayIso(),
                   record_income: true,
@@ -937,7 +1047,7 @@ function NewOrderModal({
                 p_items: [
                   {
                     product_id: productId || null,
-                    product_name_snapshot: customName.trim() || prod?.name || "Prodotto personalizzato",
+                    product_name_snapshot: resolvedName,
                     qty: q,
                     unit_price_cents: unitCents,
                     custom_theme: theme.trim(),
@@ -946,8 +1056,16 @@ function NewOrderModal({
                 p_customer: !customerId && newCustomer.trim() ? { name: newCustomer.trim(), channel } : null,
               })
               if (error || !created) throw new Error(error?.message ?? "Errore creazione ordine")
-              const resObj = created as { id: string; order_code: string }
-              onCreated(`Ordine ${resObj.order_code} creato!`, null)
+              const resObj = created as { id?: string; order_code: string }
+              const act = resObj.id
+                ? await logActivity({
+                    entityType: "ros_orders",
+                    entityId: resObj.id,
+                    action: "create",
+                    summary: `Nuovo ordine ${resObj.order_code}: ${resolvedName}`,
+                  })
+                : null
+              onCreated(`Ordine ${resObj.order_code} creato!`, act)
               onOpenChange(false)
             } catch (err) {
               toast.error(err instanceof Error ? err.message : "Errore")
@@ -1010,9 +1128,21 @@ function NewOrderModal({
               <Input value={shipCost} onChange={(e) => setShipCost(e.target.value)} inputMode="decimal" />
             </div>
           </div>
-          <div className="surface-inset flex items-center justify-between rounded-xl px-3 py-2 text-xs">
-            <span className="text-muted-foreground">Stima al netto di commissioni e spedizione</span>
-            <Badge variant={estNetCents >= 0 ? "emerald" : "crimson"}>{formatEur(estNetCents)}</Badge>
+          <div className="surface-inset grid grid-cols-3 gap-2 rounded-xl px-3 py-2 text-center text-[11px] tabular-nums">
+            <div>
+              <p className="text-[10px] uppercase text-muted-foreground">Materiali+3D</p>
+              <p className="font-mono font-semibold">{formatEur(materialsCostCents)}</p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase text-muted-foreground">Commissioni</p>
+              <p className="font-mono font-semibold">{formatEur(feeCents)}</p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase text-muted-foreground">Netto reale</p>
+              <p className={`font-mono font-bold ${estNetCents >= 0 ? "text-emerald" : "text-crimson"}`}>
+                {formatEur(estNetCents)}
+              </p>
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">

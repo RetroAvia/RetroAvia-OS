@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
-import { buildDailyPriorities } from "@/features/commander/engine/priority-engine"
+import { PRESET_PRODUCTS } from "@/config/retroavia-presets"
+import { buildDailyPriorities, getEditorialDayBrief } from "@/features/commander/engine/priority-engine"
 import { extractJsonFromText } from "@/features/ai/lib/extract-json"
 import { buildGeminiProPrompt } from "@/features/ai/engine/prompt-builder"
 
@@ -159,5 +160,30 @@ describe("commander/engine/priority-engine edge cases", () => {
     expect(actions.some((a) => a.id === "ship-delayed" && a.priority === "critical")).toBe(true)
     expect(actions.some((a) => a.id === "inv-low")).toBe(true)
     expect(actions.some((a) => a.id === "crm-followup")).toBe(true)
+  })
+
+  it("calcola correttamente lo slot editoriale giornaliero (Mar / Gio / Ven / altri giorni)", () => {
+    const tue = getEditorialDayBrief(new Date("2026-12-22T10:00:00Z"))
+    expect(tue.isSlotDay).toBe(true)
+    expect(tue.slotFormat).toBe("reel_hero")
+
+    const thu = getEditorialDayBrief(new Date("2026-12-24T10:00:00Z"))
+    expect(thu.isSlotDay).toBe(true)
+    expect(thu.slotFormat).toBe("carousel")
+
+    const fri = getEditorialDayBrief(new Date("2026-12-25T10:00:00Z"))
+    expect(fri.isSlotDay).toBe(true)
+    expect(fri.slotFormat).toBe("reel_flash")
+
+    const mon = getEditorialDayBrief(new Date("2026-12-21T10:00:00Z"))
+    expect(mon.isSlotDay).toBe(false)
+    expect(mon.slotFormat).toBeNull()
+  })
+
+  it("mantiene prezzi ufficiali Casio A158W Steel Series nei preset", () => {
+    const a158w = PRESET_PRODUCTS.find((p) => p.sku === "RA-A158W")
+    const a158wBox = PRESET_PRODUCTS.find((p) => p.sku === "RA-A158W-BOX3D")
+    expect(a158w?.base_price_cents).toBe(5490)
+    expect(a158wBox?.base_price_cents).toBe(6490)
   })
 })

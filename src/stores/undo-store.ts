@@ -1,10 +1,13 @@
 import { create } from "zustand"
 
+import type { RosActivityLog } from "@/types/domain"
+
 export interface UndoEntry {
   activityId: string
   summary: string
   entityType: string
   createdAt: number
+  activity: RosActivityLog
 }
 
 interface UndoState {

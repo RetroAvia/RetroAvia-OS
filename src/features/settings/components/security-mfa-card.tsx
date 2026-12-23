@@ -114,11 +114,11 @@ export function SecurityMfaCard() {
           <h2 className="font-display text-base font-semibold">Sicurezza & MFA (TOTP)</h2>
         </div>
         {loading ? null : verified.length > 0 ? (
-          <Badge className="gap-1 border-emerald-500/40 bg-emerald-500/15 text-emerald-300">
+          <Badge variant="emerald">
             <ShieldCheck className="size-3" /> aal2 attivo
           </Badge>
         ) : (
-          <Badge variant="outline" className="gap-1 border-gold/40 text-gold">
+          <Badge variant="gold">
             <ShieldAlert className="size-3" /> Non configurato
           </Badge>
         )}
@@ -132,7 +132,7 @@ export function SecurityMfaCard() {
           {verified.map((f) => (
             <div key={f.id} className="surface-inset flex items-center justify-between rounded-xl px-3.5 py-2.5 text-xs">
               <div className="flex items-center gap-2">
-                <ShieldCheck className="size-4 text-emerald-400" />
+                <ShieldCheck className="size-4 text-emerald" />
                 <span className="font-medium">{f.friendly_name || "App Authenticator"}</span>
               </div>
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => void disableFactor(f.id)}>

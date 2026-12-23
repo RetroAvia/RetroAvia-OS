@@ -6,6 +6,7 @@ import { useEffect, useState } from "react"
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { toast } from "sonner"
 
+import { ChartTooltip } from "@/components/shared/chart-tooltip"
 import { GlassCard } from "@/components/shared/glass-card"
 import { InfoTip } from "@/components/shared/info-tip"
 import { KpiCard } from "@/components/shared/kpi-card"
@@ -127,7 +128,7 @@ export function SitePulseView() {
                     <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" />
                     <XAxis dataKey="day" stroke="var(--chart-axis)" fontSize={11} />
                     <YAxis stroke="var(--chart-axis)" fontSize={11} />
-                    <Tooltip contentStyle={{ backgroundColor: "var(--popover)", borderColor: "var(--border)", borderRadius: "12px", fontSize: "12px" }} />
+                    <Tooltip content={<ChartTooltip />} />
                     <Area type="monotone" dataKey="pageviews" name="Pagine viste" stroke="#f2bc52" fill="#f2bc52" fillOpacity={0.18} />
                     <Area type="monotone" dataKey="sessions" name="Sessioni" stroke="#22d3ee" fill="#22d3ee" fillOpacity={0.12} />
                   </AreaChart>
@@ -192,6 +193,30 @@ export function SitePulseView() {
                   {savingWb ? "Aggiornamento..." : "Aggiorna sul Sito"}
                 </Button>
               </form>
+
+              <div className="surface-inset space-y-2 rounded-xl border-cyan/25 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-cyan">Anteprima widget sito</span>
+                  <Badge variant={wbActive ? "emerald" : "outline"} className="text-[10px]">
+                    {wbActive ? wbCategory : "Nascosto"}
+                  </Badge>
+                </div>
+                <p className="truncate font-display text-sm font-semibold">
+                  {wbTitle.trim() || "Progetto sul banco"}
+                </p>
+                <p className="truncate text-[11px] text-muted-foreground">
+                  {wbNote.trim() || "Stato lavorazione sul banco..."}
+                </p>
+                <div className="space-y-1 pt-0.5">
+                  <div className="flex items-center justify-between text-[10px] text-muted-foreground tabular-nums">
+                    <span>{wbEta.trim() || "In preparazione"}</span>
+                    <span className="font-mono font-semibold text-gold">{wbPct}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                    <div className="brand-gradient h-full transition-all" style={{ width: `${wbPct}%` }} />
+                  </div>
+                </div>
+              </div>
             </GlassCard>
           </div>
 

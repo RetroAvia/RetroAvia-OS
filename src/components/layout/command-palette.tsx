@@ -4,8 +4,11 @@ import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { useQueryClient } from "@tanstack/react-query"
 import {
   Bot,
+  Boxes,
   Clapperboard,
   CornerDownLeft,
+  KanbanSquare,
+  Layers,
   Lightbulb,
   Moon,
   Plus,
@@ -15,6 +18,7 @@ import {
   Sun,
   Truck,
   Undo2,
+  Users,
   Wallet,
   type LucideIcon,
 } from "lucide-react"
@@ -30,14 +34,24 @@ import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { ALL_NAV_ITEMS } from "@/config/nav"
+import { computeProductUnitCost } from "@/features/inventory/engine/bom"
 import { logActivity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
 import { detectCarrier } from "@/features/shipments/engine/carriers"
-import { useRosProducts, useRosSettings } from "@/lib/data/workspace-queries"
-import { centsToInput, generateOrderCode, parseEurToCents, todayIso } from "@/lib/format"
+import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
+import {
+  useRosBomItems,
+  useRosContentItems,
+  useRosCustomers,
+  useRosMaterials,
+  useRosOrders,
+  useRosProducts,
+  useRosSettings,
+} from "@/lib/data/workspace-queries"
+import { centsToInput, formatEur, generateOrderCode, parseEurToCents, todayIso } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
 import { cn } from "@/lib/utils"
-import { useUiStore } from "@/stores/ui-store"
+import { useUiStore, type QuickActionKind } from "@/stores/ui-store"
 import { useUndoStore } from "@/stores/undo-store"
 import { parseChannels, type ContentFormat, type HookCategory, type TransactionCategory } from "@/types/domain"
 
@@ -45,7 +59,7 @@ interface CommandItem {
   id: string
   label: string
   hint?: string
-  group: "Azioni Rapide" | "Vai a" | "Sistema"
+  group: "Dati Live" | "Azioni Rapide" | "Vai a" | "Sistema"
   icon: LucideIcon
   keywords?: string
   run: () => void
@@ -67,7 +81,13 @@ export function CommandPalette() {
   const openQuickAction = useUiStore((s) => s.openQuickAction)
   const closeQuickAction = useUiStore((s) => s.closeQuickAction)
   const lastUndo = useUndoStore((s) => s.lastUndo)
-  const { notifyWithUndo } = useUndoToast()
+  const { notifyWithUndo, runLastUndo } = useUndoToast()
+
+  const ordersQ = useRosOrders()
+  const materialsQ = useRosMaterials()
+  const productsQ = useRosProducts()
+  const customersQ = useRosCustomers()
+  const contentQ = useRosContentItems()
 
   const [query, setQuery] = useState("")
   const [index, setIndex] = useState(0)
@@ -90,7 +110,94 @@ export function CommandPalette() {
     return () => window.removeEventListener("keydown", onKey)
   }, [setOpen])
 
-  const commands = useMemo<CommandItem[]>(() => {
+  const liveMatches = useMemo<CommandItem[]>(() => {
+    const q = norm(query.trim())
+    if (q.length < 2) return []
+
+    const go = (href: string) => () => {
+      setOpen(false)
+      router.push(href)
+    }
+
+    const orderHits: CommandItem[] = []
+    for (const o of ordersQ.data ?? []) {
+      if (orderHits.length >= 2) break
+      if (norm(`${o.order_code} ${o.channel} ${o.notes} ${o.status}`).includes(q)) {
+        orderHits.push({
+          id: `live-order-${o.id}`,
+          label: `Ordine ${o.order_code}`,
+          hint: `${formatEur(o.subtotal_cents)} · Stato: ${o.status}`,
+          group: "Dati Live",
+          icon: KanbanSquare,
+          run: go("/orders"),
+        })
+      }
+    }
+
+    const materialHits: CommandItem[] = []
+    for (const m of materialsQ.data ?? []) {
+      if (materialHits.length >= 2) break
+      if (norm(`${m.name} ${m.sku} ${m.category}`).includes(q)) {
+        materialHits.push({
+          id: `live-mat-${m.id}`,
+          label: m.name,
+          hint: `Stock: ${Number(m.stock_qty)} ${m.unit}${m.sku ? ` · ${m.sku}` : ""}`,
+          group: "Dati Live",
+          icon: Boxes,
+          run: go("/inventory"),
+        })
+      }
+    }
+
+    const productHits: CommandItem[] = []
+    for (const p of productsQ.data ?? []) {
+      if (productHits.length >= 2) break
+      if (norm(`${p.name} ${p.sku} ${p.category}`).includes(q)) {
+        productHits.push({
+          id: `live-prod-${p.id}`,
+          label: p.name,
+          hint: `${formatEur(p.base_price_cents)} · Catalogo`,
+          group: "Dati Live",
+          icon: Layers,
+          run: go("/inventory"),
+        })
+      }
+    }
+
+    const customerHits: CommandItem[] = []
+    for (const c of customersQ.data ?? []) {
+      if (customerHits.length >= 2) break
+      if (norm(`${c.name} ${c.handle} ${c.preferences} ${c.contact_info}`).includes(q)) {
+        customerHits.push({
+          id: `live-cust-${c.id}`,
+          label: c.name,
+          hint: `${c.handle || c.channel}${c.preferences ? ` · ${c.preferences}` : ""}`,
+          group: "Dati Live",
+          icon: Users,
+          run: go("/channels"),
+        })
+      }
+    }
+
+    const contentHits: CommandItem[] = []
+    for (const item of contentQ.data ?? []) {
+      if (contentHits.length >= 2) break
+      if (norm(`${item.title} ${item.theme} ${item.caption}`).includes(q)) {
+        contentHits.push({
+          id: `live-cnt-${item.id}`,
+          label: item.title,
+          hint: `${item.theme || "Video"} · Stato: ${item.status}`,
+          group: "Dati Live",
+          icon: Clapperboard,
+          run: go("/viral"),
+        })
+      }
+    }
+
+    return [...orderHits, ...materialHits, ...productHits, ...customerHits, ...contentHits].slice(0, 8)
+  }, [query, ordersQ.data, materialsQ.data, productsQ.data, customersQ.data, contentQ.data, router, setOpen])
+
+  const staticCommands = useMemo<CommandItem[]>(() => {
     const go = (href: string) => () => {
       setOpen(false)
       router.push(href)
@@ -111,7 +218,20 @@ export function CommandPalette() {
         run: go(item.href),
       })),
       ...(lastUndo
-        ? [{ id: "sys-undo", label: "Vai al Cestino / Annulla", hint: lastUndo.summary, group: "Sistema" as const, icon: Undo2, keywords: "undo annulla ripristina cestino", run: go("/trash") }]
+        ? [
+            {
+              id: "sys-undo-now",
+              label: "Annulla ultima azione (Ctrl+Z)",
+              hint: lastUndo.summary,
+              group: "Sistema" as const,
+              icon: Undo2,
+              keywords: "undo annulla ripristina",
+              run: () => {
+                setOpen(false)
+                void runLastUndo()
+              },
+            },
+          ]
         : []),
       {
         id: "sys-theme",
@@ -126,13 +246,14 @@ export function CommandPalette() {
       },
       { id: "sys-ai", label: "Apri AI Studio", group: "Sistema", icon: Bot, run: go("/ai-studio") },
     ]
-  }, [lastUndo, openQuickAction, resolvedTheme, router, setOpen, setTheme])
+  }, [lastUndo, openQuickAction, resolvedTheme, router, runLastUndo, setOpen, setTheme])
 
   const filtered = useMemo(() => {
     const q = norm(query.trim())
-    if (!q) return commands
-    return commands.filter((c) => norm(`${c.label} ${c.hint ?? ""} ${c.keywords ?? ""}`).includes(q))
-  }, [commands, query])
+    if (!q) return staticCommands
+    const matchingStatic = staticCommands.filter((c) => norm(`${c.label} ${c.hint ?? ""} ${c.keywords ?? ""}`).includes(q))
+    return [...liveMatches, ...matchingStatic]
+  }, [staticCommands, liveMatches, query])
 
   const safeIndex = Math.min(index, Math.max(0, filtered.length - 1))
 
@@ -156,9 +277,10 @@ export function CommandPalette() {
           <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm" />
           <DialogPrimitive.Content
             onKeyDown={handleKeyDown}
-            className="glass-strong fixed left-1/2 top-[14%] z-50 w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 overflow-hidden rounded-2xl shadow-[var(--shadow-raised)]"
+            className="glass-strong fixed left-1/2 top-[12%] z-50 w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 overflow-hidden rounded-2xl shadow-[var(--shadow-raised)]"
           >
             <DialogPrimitive.Title className="sr-only">Command Palette RetroAvia OS</DialogPrimitive.Title>
+            <div className="brand-gradient h-0.5 w-full" aria-hidden="true" />
             <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
               <Search className="size-4 text-gold" />
               <input
@@ -168,12 +290,12 @@ export function CommandPalette() {
                   setQuery(e.target.value)
                   setIndex(0)
                 }}
-                placeholder="Cerca pagina o lancia azione rapida..."
-                className="w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground/60"
+                placeholder="Cerca ordini, materiali, clienti o lancia azione rapida..."
+                className="w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground/75"
               />
               <kbd className="rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">ESC</kbd>
             </div>
-            <ul className="max-h-[55dvh] overflow-y-auto p-2">
+            <ul className="max-h-[58dvh] overflow-y-auto p-2">
               {filtered.length === 0 ? (
                 <li className="px-4 py-8 text-center text-xs text-muted-foreground">Nessun risultato per &ldquo;{query}&rdquo;.</li>
               ) : (
@@ -217,10 +339,13 @@ export function CommandPalette() {
         key={quickAction ?? "closed"}
         kind={quickAction}
         onClose={closeQuickAction}
-        onDone={(msg, activity) => {
+        onDone={(doneKind, msg, activity) => {
           closeQuickAction()
           notifyWithUndo(msg, activity)
-          void queryClient.invalidateQueries({ queryKey: ["ros"] })
+          if (doneKind === "sale") invalidateRosKeys(queryClient, ROS_KEYS.orders)
+          else if (doneKind === "expense") invalidateRosKeys(queryClient, ROS_KEYS.finance)
+          else if (doneKind === "content" || doneKind === "hook") invalidateRosKeys(queryClient, ROS_KEYS.viral)
+          else if (doneKind === "shipment") invalidateRosKeys(queryClient, ROS_KEYS.shipments)
         }}
       />
     </>
@@ -232,14 +357,24 @@ function QuickActionModal({
   onClose,
   onDone,
 }: {
-  kind: ReturnType<typeof useUiStore.getState>["quickAction"]
+  kind: QuickActionKind
   onClose: () => void
-  onDone: (msg: string, activity: Awaited<ReturnType<typeof logActivity>>) => void
+  onDone: (kind: NonNullable<QuickActionKind>, msg: string, activity: Awaited<ReturnType<typeof logActivity>>) => void
 }) {
   const settingsQ = useRosSettings()
   const productsQ = useRosProducts()
-  const channels = parseChannels(settingsQ.data?.default_channels)
+  const materialsQ = useRosMaterials()
+  const bomQ = useRosBomItems()
+  const settings = settingsQ.data ?? {
+    electricity_cost_per_kwh_cents: 28,
+    printer_wattage: 120,
+    filament_cost_per_kg_cents: 2000,
+    default_channels: [],
+  }
+  const channels = parseChannels(settings.default_channels)
   const products = productsQ.data ?? []
+  const materials = materialsQ.data ?? []
+  const bomItems = bomQ.data ?? []
 
   const [busy, setBusy] = useState(false)
   const [title, setTitle] = useState("")
@@ -271,6 +406,9 @@ function QuickActionModal({
         const orderCode = generateOrderCode()
         const selectedProd = products.find((p) => p.id === productId)
         const resolvedName = title.trim() || selectedProd?.name || "Ordine custom RetroAvia"
+        const materialsCostCents = selectedProd
+          ? computeProductUnitCost(selectedProd, bomItems, materials, settings).totalUnitCostCents
+          : 0
 
         const ch = channels.find((c) => c.id === channel)
         const feeCents = ch ? Math.round((cents * ch.feePct) / 100) + ch.fixedFeeCents : 0
@@ -282,6 +420,7 @@ function QuickActionModal({
             status: "new",
             subtotal_cents: cents,
             platform_fee_cents: feeCents,
+            materials_cost_cents: materialsCostCents,
             notes: notes.trim(),
             occurred_on: todayIso(),
             record_income: true,
@@ -298,8 +437,16 @@ function QuickActionModal({
           p_customer: customerName.trim() ? { name: customerName.trim(), channel } : null,
         })
         if (error || !created) throw new Error(error?.message ?? "Errore creazione ordine")
-        const resObj = created as { order_code: string }
-        onDone(`Vendita ${resObj.order_code} registrata`, null)
+        const resObj = created as { id?: string; order_code: string }
+        const act = resObj.id
+          ? await logActivity({
+              entityType: "ros_orders",
+              entityId: resObj.id,
+              action: "create",
+              summary: `Vendita rapida ${resObj.order_code}: ${resolvedName}`,
+            })
+          : null
+        onDone("sale", `Vendita ${resObj.order_code} registrata`, act)
       } else if (kind === "expense") {
         const cents = parseEurToCents(amount)
         if (cents <= 0) {
@@ -326,7 +473,7 @@ function QuickActionModal({
           action: "create",
           summary: `Spesa rapida: ${tx.description}`,
         })
-        onDone("Spesa registrata", act)
+        onDone("expense", "Spesa registrata", act)
       } else if (kind === "content") {
         const { data: item, error } = await supabase
           .from("ros_content_items")
@@ -347,7 +494,7 @@ function QuickActionModal({
           action: "create",
           summary: `Nuova idea video: ${item.title}`,
         })
-        onDone("Idea salvata nel Viral Lab", act)
+        onDone("content", "Idea salvata nel Viral Lab", act)
       } else if (kind === "hook") {
         const { data: hook, error } = await supabase
           .from("ros_hooks")
@@ -361,7 +508,7 @@ function QuickActionModal({
           action: "create",
           summary: `Nuovo hook: ${hook.text.slice(0, 50)}`,
         })
-        onDone("Hook aggiunto alla libreria", act)
+        onDone("hook", "Hook aggiunto alla libreria", act)
       } else if (kind === "shipment") {
         const detected = detectCarrier(tracking)
         const { data: ship, error } = await supabase
@@ -384,7 +531,7 @@ function QuickActionModal({
           action: "create",
           summary: `Nuova spedizione: ${ship.label} (${detected.carrier})`,
         })
-        onDone(`Spedizione registrata (${detected.carrier})`, act)
+        onDone("shipment", `Spedizione registrata (${detected.carrier})`, act)
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Operazione non riuscita")
@@ -394,7 +541,7 @@ function QuickActionModal({
   }
 
   const TITLES: Record<NonNullable<typeof kind>, { title: string; desc: string }> = {
-    sale: { title: "Vendita Rapida", desc: "Crea ordine + entrata in cassa. Potrai collegare BOM e tracking in seguito." },
+    sale: { title: "Vendita Rapida", desc: "Crea ordine + entrata in cassa con costo BOM reale. Potrai collegare tracking in seguito." },
     expense: { title: "Spesa Rapida", desc: "Registra un'uscita in cassa in 2 secondi." },
     content: { title: "Nuova Idea Video / Post", desc: "Fermala subito nel Viral Video Lab prima che scappi." },
     hook: { title: "Nuovo Hook (Primi 3 secondi)", desc: "Salva un'apertura da riutilizzare negli script futuri." },
@@ -414,7 +561,7 @@ function QuickActionModal({
         <form onSubmit={submit} className="space-y-3">
           {kind === "sale" && products.length > 0 && (
             <div className="space-y-1.5">
-              <Label htmlFor="qa-product">Prodotto catalogo (collega scarico automatico pezzi)</Label>
+              <Label htmlFor="qa-product">Prodotto catalogo (collega costo e scarico pezzi)</Label>
               <NativeSelect
                 id="qa-product"
                 value={productId}
@@ -513,7 +660,7 @@ function QuickActionModal({
                 <Label htmlFor="qa-format">Formato</Label>
                 <NativeSelect id="qa-format" value={format} onChange={(e) => setFormat(e.target.value as ContentFormat)}>
                   <option value="reel_hero">Reel Hero (Mar 20–30s)</option>
-                  <option value="reel_flash">Reel Flash (Ven 8–10s)</option>
+                  <option value="reel_flash">Extra SMM (Ven 8–15s)</option>
                   <option value="carousel">Carosello 4:5 (Gio)</option>
                   <option value="short">YouTube Short</option>
                   <option value="pin">Pin Pinterest</option>

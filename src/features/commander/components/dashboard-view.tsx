@@ -1,13 +1,17 @@
 "use client"
 
 import {
+  Activity,
   ArrowRight,
   Bot,
   Boxes,
+  CalendarClock,
+  CheckCircle2,
   Clapperboard,
   Copy,
   Eye,
   KanbanSquare,
+  type LucideIcon,
   RefreshCw,
   Rocket,
   Scale,
@@ -15,6 +19,7 @@ import {
   Sparkles,
   Target,
   Truck,
+  Users,
   Wallet,
   X,
 } from "lucide-react"
@@ -31,7 +36,12 @@ import { SectionHeader } from "@/components/shared/section-header"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { buildGeminiProPrompt } from "@/features/ai/engine/prompt-builder"
-import { buildDailyPriorities, type ActionPriority } from "@/features/commander/engine/priority-engine"
+import {
+  type ActionPriority,
+  buildDailyPriorities,
+  type CommanderAction,
+  getEditorialDayBrief,
+} from "@/features/commander/engine/priority-engine"
 import { computeComplianceStatus } from "@/features/finance/engine/compliance"
 import { computeFinanceSummary } from "@/features/finance/engine/finance"
 import { computeMaxBuildableUnits } from "@/features/inventory/engine/bom"
@@ -48,14 +58,33 @@ import {
   useSitePulse,
 } from "@/lib/data/workspace-queries"
 import { formatEur, formatInt } from "@/lib/format"
+import { cn } from "@/lib/utils"
 import { useUiStore } from "@/stores/ui-store"
 import { parseChannels } from "@/types/domain"
 
-const PRIORITY_STYLE: Record<ActionPriority, { label: string; badge: "crimson" | "gold" | "cyan" | "secondary" }> = {
-  critical: { label: "Urgente", badge: "crimson" },
-  high: { label: "Importante", badge: "gold" },
-  growth: { label: "Crescita", badge: "cyan" },
-  maintenance: { label: "Routine", badge: "secondary" },
+const PRIORITY_STYLE: Record<
+  ActionPriority,
+  { label: string; badge: "crimson" | "gold" | "cyan" | "secondary"; accent: string; chip: string }
+> = {
+  critical: { label: "Urgente", badge: "crimson", accent: "bg-crimson", chip: "border-crimson/30 bg-crimson/12 text-crimson" },
+  high: { label: "Importante", badge: "gold", accent: "bg-gold", chip: "border-gold/30 bg-gold/12 text-gold" },
+  growth: { label: "Crescita", badge: "cyan", accent: "bg-cyan", chip: "border-cyan/30 bg-cyan/12 text-cyan" },
+  maintenance: { label: "Routine", badge: "secondary", accent: "bg-border", chip: "border-border bg-secondary text-muted-foreground" },
+}
+
+const CATEGORY_ICON: Record<CommanderAction["category"], LucideIcon> = {
+  orders: KanbanSquare,
+  shipments: Truck,
+  inventory: Boxes,
+  viral: Clapperboard,
+  site: Activity,
+  crm: Users,
+}
+
+function getGreeting(hour: number): string {
+  if (hour >= 5 && hour < 12) return "Buongiorno"
+  if (hour >= 12 && hour < 18) return "Buon pomeriggio"
+  return "Buonasera"
 }
 
 export function DashboardView() {
@@ -86,6 +115,19 @@ export function DashboardView() {
   const contentItems = contentQ.data ?? []
   const contentMetrics = metricsQ.data ?? []
   const sitePulse = pulseQ.data ?? null
+
+  const now = useMemo(() => new Date(), [])
+  const greeting = getGreeting(now.getHours())
+  const todayLabel = useMemo(
+    () =>
+      new Intl.DateTimeFormat("it-IT", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+      }).format(now),
+    [now],
+  )
+  const editorial = useMemo(() => getEditorialDayBrief(now), [now])
 
   const finance = useMemo(
     () =>
@@ -124,6 +166,8 @@ export function DashboardView() {
     [orders, shipments, materials, products, bomItems, contentItems, contentMetrics, sitePulse],
   )
 
+  const criticalCount = priorities.filter((p) => p.priority === "critical").length
+
   const benchCapacity = useMemo(
     () =>
       products
@@ -145,6 +189,11 @@ export function DashboardView() {
   const avgViral = contentMetrics.length
     ? Math.round(contentMetrics.reduce((a, m) => a + m.viral_score, 0) / contentMetrics.length)
     : 0
+
+  const maxSeriesAbs = useMemo(() => {
+    const peak = Math.max(...finance.monthlySeries.map((p) => Math.abs(p.netCents)), 1)
+    return peak
+  }, [finance.monthlySeries])
 
   const copyGeminiProSnapshot = async () => {
     const prompt = buildGeminiProPrompt(
@@ -209,6 +258,21 @@ export function DashboardView() {
         eyebrow="Il tuo riassunto in 5 secondi"
         title="Cosa Fare Oggi"
         description="Vedi subito cosa è urgente: ordini da preparare, pacchi fermi, pezzi che stanno finendo, video del giorno e soglie Zero P.IVA."
+        badge={
+          <Badge variant={criticalCount > 0 ? "crimson" : "emerald"} className="gap-1">
+            {criticalCount > 0 ? (
+              <>
+                <span className="size-1.5 rounded-full bg-crimson" aria-hidden="true" />
+                {criticalCount} {criticalCount === 1 ? "azione urgente" : "azioni urgenti"}
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="size-3" />
+                Tutto nei tempi
+              </>
+            )}
+          </Badge>
+        }
         actions={
           <>
             <Button variant="secondary" size="sm" onClick={() => runDailyBrief(false)} disabled={briefLoading}>
@@ -220,6 +284,43 @@ export function DashboardView() {
           </>
         }
       />
+
+      {/* Command Hero Strip */}
+      <GlassCard className="relative overflow-hidden border-gold/25 p-4 sm:p-5">
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-10 -top-10 size-36 rounded-full bg-gold/10 blur-3xl"
+        />
+        <div className="relative flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div className="space-y-0.5">
+            <p className="font-display text-lg font-bold tracking-tight">
+              {greeting}, <span className="brand-gradient-text">RetroAvia</span>
+            </p>
+            <p className="text-xs capitalize text-muted-foreground">{todayLabel}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/viral"
+              className="surface-inset hover-lift flex items-center gap-2 rounded-xl px-3 py-2 text-xs transition-colors"
+            >
+              <CalendarClock className={cn("size-4 shrink-0", editorial.isSlotDay ? "text-gold" : "text-cyan")} />
+              <div className="leading-tight">
+                <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Slot Editoriale Oggi</p>
+                <p className="font-medium text-foreground">{editorial.slotShort}</p>
+              </div>
+            </Link>
+            <div className="surface-inset flex items-center gap-2 rounded-xl px-3 py-2 text-xs">
+              <span className={cn("size-2 shrink-0 rounded-full", criticalCount > 0 ? "bg-crimson" : "bg-emerald")} aria-hidden="true" />
+              <div className="leading-tight">
+                <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Stato Banco</p>
+                <p className="font-medium text-foreground">
+                  {activeOrdersCount} {activeOrdersCount === 1 ? "ordine attivo" : "ordini attivi"}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </GlassCard>
 
       {settings && !settings.onboarding_completed && (
         <GlassCard className="flex flex-col gap-3 border-gold/40 bg-gold/10 p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -267,25 +368,56 @@ export function DashboardView() {
 
       {/* Azioni Rapide 1-clic */}
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <Button variant="secondary" className="h-10 justify-start gap-2 rounded-xl text-xs" onClick={() => openQuickAction("sale")}>
+        <Button variant="secondary" className="h-11 justify-start gap-2 rounded-xl text-xs sm:h-10" onClick={() => openQuickAction("sale")}>
           <ShoppingBag className="size-4 text-gold" /> Vendita Rapida
         </Button>
-        <Button variant="secondary" className="h-10 justify-start gap-2 rounded-xl text-xs" onClick={() => openQuickAction("expense")}>
+        <Button variant="secondary" className="h-11 justify-start gap-2 rounded-xl text-xs sm:h-10" onClick={() => openQuickAction("expense")}>
           <Wallet className="size-4 text-crimson" /> Spesa Rapida
         </Button>
-        <Button variant="secondary" className="h-10 justify-start gap-2 rounded-xl text-xs" onClick={() => openQuickAction("content")}>
+        <Button variant="secondary" className="h-11 justify-start gap-2 rounded-xl text-xs sm:h-10" onClick={() => openQuickAction("content")}>
           <Clapperboard className="size-4 text-cyan" /> Nuova Idea Video
         </Button>
-        <Button variant="secondary" className="h-10 justify-start gap-2 rounded-xl text-xs" onClick={() => openQuickAction("shipment")}>
+        <Button variant="secondary" className="h-11 justify-start gap-2 rounded-xl text-xs sm:h-10" onClick={() => openQuickAction("shipment")}>
           <Truck className="size-4 text-emerald" /> Nuovo Pacco
         </Button>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <KpiCard href="/finance" label="Soldi disponibili" value={formatEur(finance.currentCashCents)} delta={`${finance.monthMarginPct.toFixed(0)}% marg.`} hint={`Netto mese: ${formatEur(finance.monthNetCents)}`} icon={Wallet} tone="gold" />
-        <KpiCard href="/orders" label="Ordini aperti" value={String(activeOrdersCount)} hint="Da preparare o spedire" icon={KanbanSquare} tone={activeOrdersCount > 0 ? "crimson" : "default"} />
-        <KpiCard href="/viral" label="Punteggio Video" value={contentMetrics.length ? `${avgViral}/100` : "—"} hint={`${contentItems.length} idee/video salvati`} icon={Clapperboard} tone="cyan" />
-        <KpiCard href="/site-pulse" label="Visite Sito (7g)" value={formatInt(sitePulse?.analytics.pageviews ?? 0)} hint={`${formatInt(sitePulse?.analytics.outbound_clicks ?? 0)} click sui link`} icon={Eye} tone="emerald" />
+        <KpiCard
+          href="/finance"
+          label="Soldi disponibili"
+          value={formatEur(finance.currentCashCents)}
+          delta={`${finance.monthMarginPct.toFixed(0)}% marg.`}
+          hint={`Netto mese: ${formatEur(finance.monthNetCents)}`}
+          icon={Wallet}
+          tone="gold"
+          progressPct={finance.revenueGoalProgressPct}
+        />
+        <KpiCard
+          href="/orders"
+          label="Ordini aperti"
+          value={String(activeOrdersCount)}
+          hint="Da preparare o spedire"
+          icon={KanbanSquare}
+          tone={activeOrdersCount > 0 ? "crimson" : "default"}
+        />
+        <KpiCard
+          href="/viral"
+          label="Punteggio Video"
+          value={contentMetrics.length ? `${avgViral}/100` : "—"}
+          hint={`${contentItems.length} idee/video salvati`}
+          icon={Clapperboard}
+          tone="cyan"
+          progressPct={contentMetrics.length ? avgViral : undefined}
+        />
+        <KpiCard
+          href="/site-pulse"
+          label="Visite Sito (7g)"
+          value={formatInt(sitePulse?.analytics.pageviews ?? 0)}
+          hint={`${formatInt(sitePulse?.analytics.outbound_clicks ?? 0)} click sui link`}
+          icon={Eye}
+          tone="emerald"
+        />
       </div>
 
       {/* Obiettivi Mese & Capacità Banco */}
@@ -322,6 +454,35 @@ export function DashboardView() {
               <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
                 <div className="h-full bg-emerald transition-all" style={{ width: `${Math.min(100, finance.profitGoalProgressPct)}%` }} />
               </div>
+            </div>
+          </div>
+
+          <div className="surface-inset space-y-2 rounded-xl p-3">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-mono uppercase tracking-wider text-muted-foreground">Ritmo netto (6 mesi)</span>
+              <span className="font-mono text-gold tabular-nums">
+                Stima fine mese: {formatEur(finance.projectedMonthRevenueCents)}
+              </span>
+            </div>
+            <div className="grid h-14 grid-cols-6 items-end gap-2 pt-1">
+              {finance.monthlySeries.map((pt) => {
+                const heightPct = Math.max(10, Math.round((Math.abs(pt.netCents) / maxSeriesAbs) * 100))
+                const positive = pt.netCents >= 0
+                return (
+                  <div key={pt.month} className="group flex h-full flex-col items-center justify-end gap-1" title={`${pt.label}: ${formatEur(pt.netCents)}`}>
+                    <div className="flex h-full w-full items-end justify-center">
+                      <div
+                        className={cn(
+                          "w-full max-w-[28px] rounded-t-md transition-all group-hover:brightness-125",
+                          positive ? (pt.netCents === 0 ? "bg-secondary" : "bg-emerald/75") : "bg-crimson/80",
+                        )}
+                        style={{ height: `${heightPct}%` }}
+                      />
+                    </div>
+                    <span className="font-mono text-[9px] uppercase text-muted-foreground">{pt.label}</span>
+                  </div>
+                )
+              })}
             </div>
           </div>
         </GlassCard>
@@ -396,14 +557,25 @@ export function DashboardView() {
         <div className="grid gap-3">
           {priorities.map((action) => {
             const st = PRIORITY_STYLE[action.priority]
+            const CatIcon = CATEGORY_ICON[action.category]
             return (
-              <GlassCard key={action.id} interactive className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant={st.badge}>{st.label}</Badge>
+              <GlassCard
+                key={action.id}
+                interactive
+                className="relative flex flex-col gap-3 overflow-hidden p-4 pl-5 sm:flex-row sm:items-center sm:justify-between sm:p-5 sm:pl-6"
+              >
+                <span aria-hidden="true" className={cn("absolute inset-y-3 left-0 w-1 rounded-r-full", st.accent)} />
+                <div className="flex items-start gap-3.5">
+                  <span className={cn("mt-0.5 grid size-9 shrink-0 place-items-center rounded-xl border", st.chip)}>
+                    <CatIcon className="size-4" />
+                  </span>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant={st.badge}>{st.label}</Badge>
+                    </div>
+                    <p className="font-display text-base font-semibold">{action.title}</p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">{action.reason}</p>
                   </div>
-                  <p className="font-display text-base font-semibold">{action.title}</p>
-                  <p className="text-xs text-muted-foreground">{action.reason}</p>
                 </div>
                 <Button asChild variant={action.priority === "critical" ? "crimson" : "brand"} size="sm" className="shrink-0">
                   <Link href={action.href}>

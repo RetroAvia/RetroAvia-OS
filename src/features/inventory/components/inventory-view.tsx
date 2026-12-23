@@ -44,6 +44,7 @@ import {
 } from "@/features/inventory/engine/bom"
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
+import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
 import {
   useRosBomItems,
   useRosMaterials,
@@ -157,19 +158,19 @@ export function InventoryView() {
   const removeMaterial = async (mat: RosMaterial) => {
     const act = await softDeleteEntity("ros_materials", mat.id, mat.name)
     notifyWithUndo(`"${mat.name}" nel cestino`, act)
-    void queryClient.invalidateQueries({ queryKey: ["ros"] })
+    invalidateRosKeys(queryClient, ROS_KEYS.inventory)
   }
 
   const removeProduct = async (prod: RosProduct) => {
     const act = await softDeleteEntity("ros_products", prod.id, prod.name)
     notifyWithUndo(`"${prod.name}" nel cestino`, act)
-    void queryClient.invalidateQueries({ queryKey: ["ros"] })
+    invalidateRosKeys(queryClient, ROS_KEYS.inventory)
   }
 
   const removeSupplier = async (sup: RosSupplier) => {
     const act = await softDeleteEntity("ros_suppliers", sup.id, sup.name)
     notifyWithUndo(`Fornitore "${sup.name}" nel cestino`, act)
-    void queryClient.invalidateQueries({ queryKey: ["ros"] })
+    invalidateRosKeys(queryClient, ROS_KEYS.inventory)
   }
 
   const createReorderOrder = async (group: SupplierReorderGroup) => {
@@ -211,7 +212,7 @@ export function InventoryView() {
           })
         : null
       notifyWithUndo(`Spesa e pacco in arrivo creati per ${group.supplierName}!`, act)
-      void queryClient.invalidateQueries({ queryKey: ["ros"] })
+      invalidateRosKeys(queryClient, [...ROS_KEYS.finance, ...ROS_KEYS.shipments])
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore creazione riordino")
     } finally {
@@ -352,13 +353,19 @@ export function InventoryView() {
           ) : (
             <div className="grid gap-3">
               {filteredMaterials.map((mat) => {
-                const isLow = Number(mat.stock_qty) <= Number(mat.min_stock_qty)
+                const qtyNum = Number(mat.stock_qty)
+                const minNum = Number(mat.min_stock_qty)
+                const isLow = qtyNum <= minNum
+                const healthPct = Math.min(100, Math.round((qtyNum / Math.max(1, minNum * 2)) * 100))
+                const healthTone = isLow ? "bg-crimson" : healthPct < 75 ? "bg-warn" : "bg-emerald"
+                const stepSmall = mat.unit === "g" ? 50 : 1
+                const stepBig = mat.unit === "g" ? 100 : 5
                 const sup = suppliers.find((s) => s.id === mat.preferred_supplier_id)
                 const buyUrl = safeExternalUrl(mat.last_purchase_url || sup?.website_url)
                 const isBusy = busyMatId === mat.id
                 return (
                   <GlassCard key={mat.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 space-y-1">
+                    <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="font-medium">{mat.name}</p>
                         {mat.sku && <Badge variant="outline" className="font-mono">{mat.sku}</Badge>}
@@ -366,31 +373,54 @@ export function InventoryView() {
                         {sup && <Badge variant="secondary">{sup.name}</Badge>}
                       </div>
                       <p className="text-xs text-muted-foreground tabular-nums">
-                        Costo singolo: {formatEur(mat.unit_cost_cents)} · Totale in casa: {formatEur(Math.round(Number(mat.stock_qty) * mat.unit_cost_cents))} · Soglia avviso: {mat.min_stock_qty} {mat.unit}
+                        Costo singolo: {formatEur(mat.unit_cost_cents)} · Totale in casa: {formatEur(Math.round(qtyNum * mat.unit_cost_cents))} · Soglia avviso: {minNum} {mat.unit}
                       </p>
+                      <div className="h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-secondary">
+                        <div className={`h-full transition-all ${healthTone}`} style={{ width: `${healthPct}%` }} />
+                      </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="surface-inset flex items-center gap-1 rounded-xl p-1">
+                      <div className="surface-inset flex items-center gap-0.5 rounded-xl p-1">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 px-1.5 font-mono text-[10px] text-muted-foreground"
+                          disabled={isBusy || qtyNum <= 0}
+                          onClick={() => adjustStock(mat, -stepBig)}
+                          aria-label={`Diminuisci di ${stepBig}`}
+                        >
+                          -{stepBig}
+                        </Button>
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          disabled={isBusy || Number(mat.stock_qty) <= 0}
-                          onClick={() => adjustStock(mat, mat.unit === "g" ? -50 : -1)}
+                          disabled={isBusy || qtyNum <= 0}
+                          onClick={() => adjustStock(mat, -stepSmall)}
                           aria-label="Diminuisci"
                         >
                           <Minus className="size-3.5" />
                         </Button>
                         <span className={`min-w-[68px] text-center font-mono text-sm font-semibold tabular-nums ${isLow ? "text-crimson" : "text-foreground"}`}>
-                          {Number(mat.stock_qty)} {mat.unit}
+                          {qtyNum} {mat.unit}
                         </span>
                         <Button
                           variant="ghost"
                           size="icon-sm"
                           disabled={isBusy}
-                          onClick={() => adjustStock(mat, mat.unit === "g" ? 50 : 1)}
+                          onClick={() => adjustStock(mat, stepSmall)}
                           aria-label="Aumenta"
                         >
                           <Plus className="size-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 px-1.5 font-mono text-[10px] text-muted-foreground"
+                          disabled={isBusy}
+                          onClick={() => adjustStock(mat, stepBig)}
+                          aria-label={`Aumenta di ${stepBig}`}
+                        >
+                          +{stepBig}
                         </Button>
                       </div>
                       {buyUrl && (
@@ -515,6 +545,31 @@ export function InventoryView() {
                       <p className="text-[11px] text-muted-foreground tabular-nums">
                         Prezzo minimo di pareggio su {calcChannel.label}: <strong className="text-foreground">{formatEur(pricing.breakEvenPriceCents)}</strong>
                       </p>
+
+                      {/* Mini matrice comparativa 3 canali */}
+                      <div className="grid grid-cols-3 gap-1.5 text-center text-[10px]">
+                        {(["ebay", "wallapop", "ig_dm"] as const).map((cid) => {
+                          const chObj = channels.find((c) => c.id === cid)
+                          if (!chObj) return null
+                          const br = computePricingBreakdown(prod.base_price_cents, cost.totalUnitCostCents, calcShippingCents, chObj)
+                          const isSelected = calcChannelId === cid
+                          return (
+                            <button
+                              key={cid}
+                              type="button"
+                              onClick={() => setCalcChannelId(cid)}
+                              className={`cursor-pointer rounded-lg border px-2 py-1.5 transition-colors ${
+                                isSelected ? "border-gold/45 bg-gold/10" : "border-border bg-secondary/40 hover:border-gold/25"
+                              }`}
+                            >
+                              <p className="truncate font-mono uppercase text-muted-foreground">{chObj.label}</p>
+                              <p className={`font-mono font-bold tabular-nums ${br.netProfitCents >= 0 ? "text-emerald" : "text-crimson"}`}>
+                                {formatEur(br.netProfitCents)}
+                              </p>
+                            </button>
+                          )
+                        })}
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap gap-2">
@@ -677,7 +732,7 @@ export function InventoryView() {
                     <span className="font-medium text-foreground">{mat?.name ?? "Materiale"}</span>
                     <span className="ml-2 text-muted-foreground">{mv.notes || mv.reason}</span>
                   </div>
-                  <span className={pos ? "font-mono text-emerald-400" : "font-mono text-crimson"}>
+                  <span className={pos ? "font-mono text-emerald" : "font-mono text-crimson"}>
                     {pos ? "+" : ""}
                     {mv.delta_qty} {mat?.unit ?? ""}
                   </span>

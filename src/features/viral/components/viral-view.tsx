@@ -37,6 +37,7 @@ import { checkBrandCompliance } from "@/config/retroavia-presets"
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
 import { computeViralScore, diagnoseVideoMetric, rankFormats } from "@/features/viral/engine/viral-score"
+import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
 import { useRosContentItems, useRosContentMetrics, useRosHooks } from "@/lib/data/workspace-queries"
 import { formatDate, formatInt } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
@@ -53,10 +54,63 @@ import {
 
 const FORMAT_LABELS: Record<ContentFormat, string> = {
   reel_hero: "Reel Hero (Mar 20–30s)",
-  reel_flash: "Reel Flash (Ven 8–10s)",
+  reel_flash: "Extra SMM (Ven 8–15s)",
   carousel: "Carosello 4:5 (Gio)",
   short: "YouTube Short",
   pin: "Pinterest Pin",
+}
+
+function getCurrentWeekIsoDates(base: Date = new Date()): {
+  tue: string
+  thu: string
+  fri: string
+  sun: string
+  monStart: string
+  sunEnd: string
+} {
+  const day = base.getDay() // 0=Dom .. 6=Sab
+  const diffToMon = day === 0 ? -6 : 1 - day
+  const monday = new Date(base.getFullYear(), base.getMonth(), base.getDate() + diffToMon)
+  const add = (n: number) => {
+    const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + n)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+  }
+  return {
+    monStart: add(0),
+    tue: add(1),
+    thu: add(3),
+    fri: add(4),
+    sun: add(6),
+    sunEnd: add(6),
+  }
+}
+
+function ViralScoreRing({ score, tier }: { score: number; tier: "viral" | "strong" | "average" | "weak" }) {
+  const clamped = Math.max(0, Math.min(100, score))
+  const r = 19
+  const circ = 2 * Math.PI * r
+  const offset = circ - (clamped / 100) * circ
+  const stroke =
+    tier === "viral" ? "#34d399" : tier === "strong" ? "#f2bc52" : tier === "average" ? "#22d3ee" : "#d92d34"
+  return (
+    <div className="relative grid size-12 shrink-0 place-items-center" aria-label={`Viral Score ${clamped} su 100`}>
+      <svg viewBox="0 0 48 48" className="size-12 -rotate-90" aria-hidden="true">
+        <circle cx="24" cy="24" r={r} fill="none" stroke="var(--secondary)" strokeWidth="4" />
+        <circle
+          cx="24"
+          cy="24"
+          r={r}
+          fill="none"
+          stroke={stroke}
+          strokeWidth="4"
+          strokeLinecap="round"
+          strokeDasharray={circ}
+          strokeDashoffset={offset}
+        />
+      </svg>
+      <span className="absolute font-mono text-xs font-bold tabular-nums">{clamped}</span>
+    </div>
+  )
 }
 
 const STATUS_ORDER: ContentStatus[] = ["idea", "scripted", "filming", "editing", "scheduled", "published"]
@@ -100,11 +154,49 @@ export function ViralView() {
 
   const [editItem, setEditItem] = useState<RosContentItem | null>(null)
   const [contentDialog, setContentDialog] = useState(false)
+  const [prefillSlot, setPrefillSlot] = useState<{ format: ContentFormat; scheduledFor: string } | null>(null)
   const [metricForItem, setMetricForItem] = useState<RosContentItem | null>(null)
   const [hookDialog, setHookDialog] = useState(false)
   const [editHook, setEditHook] = useState<RosHook | null>(null)
   const [search, setSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState<"all" | ContentStatus>("all")
+
+  const weekSlots = useMemo(() => {
+    const dates = getCurrentWeekIsoDates()
+    const slots: Array<{
+      key: string
+      label: string
+      sub: string
+      format: ContentFormat
+      date: string
+      optional?: boolean
+    }> = [
+      { key: "tue", label: "Martedì · Hero", sub: "Reel 20–30s", format: "reel_hero", date: dates.tue },
+      { key: "thu", label: "Giovedì · Carosello", sub: "4:5 stesso tema", format: "carousel", date: dates.thu },
+      { key: "fri", label: "Venerdì · 3° Extra", sub: "8–15s off-desk", format: "reel_flash", date: dates.fri },
+      { key: "opt", label: "4° Extra (Opz.)", sub: "Solo se dati/hype", format: "reel_flash", date: dates.sun, optional: true },
+    ]
+    return slots.map((slot) => {
+      const match = slot.optional
+        ? items.find(
+            (i) =>
+              i.scheduled_for &&
+              i.scheduled_for >= dates.monStart &&
+              i.scheduled_for <= dates.sunEnd &&
+              i.format === "reel_flash" &&
+              i.scheduled_for !== dates.fri,
+          )
+        : items.find((i) => i.scheduled_for === slot.date && i.format === slot.format) ??
+          items.find(
+            (i) =>
+              i.scheduled_for &&
+              i.scheduled_for >= dates.monStart &&
+              i.scheduled_for <= dates.sunEnd &&
+              i.format === slot.format,
+          )
+      return { ...slot, item: match ?? null }
+    })
+  }, [items])
 
   const avgScore = useMemo(() => {
     if (metrics.length === 0) return 0
@@ -148,13 +240,13 @@ export function ViralView() {
   const removeItem = async (item: RosContentItem) => {
     const act = await softDeleteEntity("ros_content_items", item.id, item.title)
     notifyWithUndo(`"${item.title}" spostato nel cestino`, act)
-    void queryClient.invalidateQueries({ queryKey: ["ros"] })
+    invalidateRosKeys(queryClient, ROS_KEYS.viral)
   }
 
   const removeHook = async (id: string, text: string) => {
     const act = await softDeleteEntity("ros_hooks", id, text.slice(0, 40))
     notifyWithUndo("Hook spostato nel cestino", act)
-    void queryClient.invalidateQueries({ queryKey: ["ros"] })
+    invalidateRosKeys(queryClient, ROS_KEYS.viral)
   }
 
   const removeMetric = async (id: string) => {
@@ -224,6 +316,54 @@ export function ViralView() {
         </TabsList>
 
         <TabsContent value="pipeline" className="space-y-4">
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            {weekSlots.map((slot) => (
+              <GlassCard
+                key={slot.key}
+                className={`flex flex-col justify-between gap-2.5 p-3.5 ${slot.optional ? "border-dashed border-border" : "border-gold/25"}`}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-gold">
+                      {slot.label}
+                    </span>
+                    <span className="font-mono text-[10px] text-muted-foreground">{formatDate(slot.date)}</span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">{slot.sub}</p>
+                </div>
+                {slot.item ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrefillSlot(null)
+                      setEditItem(slot.item)
+                      setContentDialog(true)
+                    }}
+                    className="surface-inset flex cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:border-gold/40"
+                  >
+                    <span className="truncate font-medium">{slot.item.title}</span>
+                    <Badge variant={slot.item.status === "published" ? "emerald" : "gold"} className="shrink-0 text-[10px]">
+                      {STATUS_LABELS[slot.item.status as ContentStatus] ?? slot.item.status}
+                    </Badge>
+                  </button>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 w-full text-[11px]"
+                    onClick={() => {
+                      setEditItem(null)
+                      setPrefillSlot({ format: slot.format, scheduledFor: slot.date })
+                      setContentDialog(true)
+                    }}
+                  >
+                    <Plus className="size-3" /> Crea per questo slot
+                  </Button>
+                )}
+              </GlassCard>
+            ))}
+          </div>
+
           {items.length > 0 && (
             <div className="space-y-2.5">
               <div className="relative max-w-sm">
@@ -397,8 +537,8 @@ export function ViralView() {
         <TabsContent value="calendar" className="space-y-3">
           <GlassCard className="surface-inset p-4 text-xs text-muted-foreground">
             Cadenza ufficiale RetroAvia: <strong className="text-gold">Martedì = Reel Hero (20–30s)</strong> ·{" "}
-            <strong className="text-foreground">Giovedì = Carosello 4:5</strong> ·{" "}
-            <strong className="text-cyan">Venerdì = Reel Flash (8–10s nativo)</strong>
+            <strong className="text-foreground">Giovedì = Carosello 4:5 (stesso tema)</strong> ·{" "}
+            <strong className="text-cyan">Venerdì = 3° Extra SMM (8–15s off-desk)</strong> + 4° Extra opzionale. Zero repost.
           </GlassCard>
           <div className="grid gap-2.5">
             {calendarItems.length === 0 ? (
@@ -444,22 +584,52 @@ export function ViralView() {
               {metrics.map((m) => {
                 const parent = items.find((i) => i.id === m.content_id)
                 const diag = diagnoseVideoMetric(m)
+                const hookPct = Math.min(100, Math.round(m.hook_3s_pct))
+                const watchPct = Math.min(100, Math.round(diag.watchRatioPct))
+                const saveSharePct = Math.min(100, Math.round((diag.saveRatePct + diag.shareRatePct) * 12))
                 return (
                   <GlassCard key={m.id} className="space-y-3 p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="font-display text-base font-semibold">{parent?.title ?? "Video"}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {m.platform} · {m.snapshot_label} · {formatInt(m.views)} views · Hook 3s {m.hook_3s_pct}% · Save {m.saves} · Share {m.shares} · DM {m.dm_received}
-                        </p>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <ViralScoreRing score={diag.score} tier={diag.tier} />
+                        <div className="min-w-0">
+                          <p className="truncate font-display text-base font-semibold">{parent?.title ?? "Video"}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {m.platform} · {m.snapshot_label} · {formatInt(m.views)} views · Save {m.saves} · Share {m.shares} · DM {m.dm_received}
+                          </p>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <Badge variant={diag.tier === "viral" ? "emerald" : diag.tier === "strong" ? "gold" : diag.tier === "average" ? "cyan" : "crimson"}>
-                          Score {diag.score}/100
-                        </Badge>
-                        <Button variant="ghost" size="icon-sm" onClick={() => removeMetric(m.id)} title="Elimina metrica">
-                          <Trash2 className="size-3.5 text-crimson" />
-                        </Button>
+                      <Button variant="ghost" size="icon-sm" onClick={() => removeMetric(m.id)} title="Elimina metrica">
+                        <Trash2 className="size-3.5 text-crimson" />
+                      </Button>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-3">
+                      <div className="surface-inset space-y-1 rounded-xl px-3 py-2 text-[11px]">
+                        <div className="flex items-center justify-between">
+                          <span className="text-muted-foreground">Hook 3s</span>
+                          <span className="font-mono font-semibold tabular-nums">{m.hook_3s_pct.toFixed(0)}%</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                          <div className={`h-full ${hookPct >= 65 ? "bg-emerald" : hookPct >= 50 ? "bg-gold" : "bg-crimson"}`} style={{ width: `${hookPct}%` }} />
+                        </div>
+                      </div>
+                      <div className="surface-inset space-y-1 rounded-xl px-3 py-2 text-[11px]">
+                        <div className="flex items-center justify-between">
+                          <span className="text-muted-foreground">Watch Ratio</span>
+                          <span className="font-mono font-semibold tabular-nums">{diag.watchRatioPct.toFixed(0)}%</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                          <div className={`h-full ${watchPct >= 70 ? "bg-emerald" : watchPct >= 45 ? "bg-gold" : "bg-crimson"}`} style={{ width: `${watchPct}%` }} />
+                        </div>
+                      </div>
+                      <div className="surface-inset space-y-1 rounded-xl px-3 py-2 text-[11px]">
+                        <div className="flex items-center justify-between">
+                          <span className="text-muted-foreground">Save + Share</span>
+                          <span className="font-mono font-semibold tabular-nums">{(diag.saveRatePct + diag.shareRatePct).toFixed(1)}%</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                          <div className="h-full bg-cyan" style={{ width: `${saveSharePct}%` }} />
+                        </div>
                       </div>
                     </div>
                     {diag.strengths.length > 0 && (
@@ -482,17 +652,22 @@ export function ViralView() {
       </Tabs>
 
       <ContentModal
-        key={editItem ? editItem.id : contentDialog ? "new-content" : "closed-content"}
+        key={editItem ? editItem.id : contentDialog ? `new-content-${prefillSlot?.format ?? ""}-${prefillSlot?.scheduledFor ?? ""}` : "closed-content"}
         open={contentDialog}
         onOpenChange={(o) => {
           setContentDialog(o)
-          if (!o) setEditItem(null)
+          if (!o) {
+            setEditItem(null)
+            setPrefillSlot(null)
+          }
         }}
         item={editItem}
+        defaultFormat={prefillSlot?.format}
+        defaultScheduledFor={prefillSlot?.scheduledFor}
         hooks={hooks}
         onSaved={(msg, act) => {
           notifyWithUndo(msg, act)
-          void queryClient.invalidateQueries({ queryKey: ["ros", "content"] })
+          invalidateRosKeys(queryClient, ROS_KEYS.viral)
         }}
       />
       {metricForItem && (
@@ -524,12 +699,16 @@ function ContentModal({
   open,
   onOpenChange,
   item,
+  defaultFormat,
+  defaultScheduledFor,
   hooks,
   onSaved,
 }: {
   open: boolean
   onOpenChange: (o: boolean) => void
   item: RosContentItem | null
+  defaultFormat?: ContentFormat
+  defaultScheduledFor?: string
   hooks: RosHook[]
   onSaved: (msg: string, act: Awaited<ReturnType<typeof logActivity>>) => void
 }) {
@@ -538,14 +717,16 @@ function ContentModal({
 
   const [title, setTitle] = useState(item?.title ?? "")
   const [theme, setTheme] = useState(item?.theme ?? "")
-  const [format, setFormat] = useState<ContentFormat>((item?.format as ContentFormat) ?? "reel_hero")
+  const [format, setFormat] = useState<ContentFormat>((item?.format as ContentFormat) ?? defaultFormat ?? "reel_hero")
   const [status, setStatus] = useState<ContentStatus>((item?.status as ContentStatus) ?? "idea")
   const [platforms, setPlatforms] = useState<SocialPlatform[]>(
     (item?.platforms as SocialPlatform[] | undefined)?.length
       ? (item!.platforms as SocialPlatform[])
-      : ["instagram", "tiktok"],
+      : defaultFormat === "carousel"
+        ? ["instagram"]
+        : ["instagram", "tiktok"],
   )
-  const [scheduledFor, setScheduledFor] = useState(item?.scheduled_for ?? "")
+  const [scheduledFor, setScheduledFor] = useState(item?.scheduled_for ?? defaultScheduledFor ?? "")
   const [hookText, setHookText] = useState(sc.hook_0_3s)
   const [body, setBody] = useState(sc.body)
   const [shots, setShots] = useState(sc.shots)

@@ -32,6 +32,7 @@ export interface FinanceSummary {
   profitGoalProgressPct: number
   jars: BudgetJar[]
   channelBreakdown: Array<{ channel: string; incomeCents: number; count: number }>
+  expenseByCategory: Array<{ category: string; expenseCents: number; count: number }>
   monthlySeries: MonthlySeriesPoint[]
 }
 
@@ -58,6 +59,7 @@ export function computeFinanceSummary(
   let monthExpenseCents = 0
 
   const channelMap = new Map<string, { incomeCents: number; count: number }>()
+  const expenseCatMap = new Map<string, { expenseCents: number; count: number }>()
   const monthMap = new Map<string, { incomeCents: number; expenseCents: number }>()
 
   for (let i = 5; i >= 0; i--) {
@@ -81,6 +83,11 @@ export function computeFinanceSummary(
     } else {
       totalExpenseCents += amount
       if (monthKey === currentMonthKey) monthExpenseCents += amount
+      const cat = tx.category || "other"
+      const curCat = expenseCatMap.get(cat) ?? { expenseCents: 0, count: 0 }
+      curCat.expenseCents += amount
+      curCat.count += 1
+      expenseCatMap.set(cat, curCat)
     }
 
     const bucket = monthMap.get(monthKey)
@@ -152,6 +159,10 @@ export function computeFinanceSummary(
     .map(([channel, v]) => ({ channel, ...v }))
     .sort((a, b) => b.incomeCents - a.incomeCents)
 
+  const expenseByCategory = Array.from(expenseCatMap.entries())
+    .map(([category, v]) => ({ category, ...v }))
+    .sort((a, b) => b.expenseCents - a.expenseCents)
+
   return {
     currentCashCents,
     totalIncomeCents,
@@ -167,6 +178,7 @@ export function computeFinanceSummary(
     profitGoalProgressPct,
     jars,
     channelBreakdown,
+    expenseByCategory,
     monthlySeries,
   }
 }

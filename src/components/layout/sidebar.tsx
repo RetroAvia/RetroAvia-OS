@@ -7,6 +7,7 @@ import { useEffect, useMemo } from "react"
 
 import { BrandLogo } from "@/components/layout/brand-logo"
 import { useSessionUser } from "@/components/layout/session-user-context"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { isActivePath, NAV_GROUPS, SYSTEM_ITEMS } from "@/config/nav"
 import { computeLowStockMaterials } from "@/features/inventory/engine/bom"
 import { isShipmentDelayed } from "@/features/shipments/engine/carriers"
@@ -89,6 +90,68 @@ export function Sidebar() {
 
   const initials = user.email.slice(0, 2).toUpperCase()
 
+  const renderNavLink = (
+    item: { href: string; label: string; icon: React.ComponentType<{ className?: string }> },
+    compact: boolean,
+  ) => {
+    const Icon = item.icon
+    const active = isActivePath(pathname, item.href)
+    const badge = badges[item.href]
+    const linkEl = (
+      <Link
+        key={item.href}
+        href={item.href}
+        className={cn(
+          "group relative flex items-center gap-3 rounded-xl px-3 transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          compact ? "h-9 text-xs" : "h-9 text-sm",
+          collapsed && "justify-center px-0",
+          active
+            ? "border border-gold/30 bg-gold/12 font-medium text-foreground shadow-xs"
+            : "border border-transparent text-muted-foreground hover:bg-sidebar-accent/70 hover:text-foreground",
+        )}
+      >
+        {active && (
+          <span
+            aria-hidden="true"
+            className="brand-gradient absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full"
+          />
+        )}
+        <Icon className={cn("size-4 shrink-0", active ? "text-gold" : "text-muted-foreground group-hover:text-foreground")} />
+        {!collapsed && <span className="min-w-0 flex-1 truncate">{item.label}</span>}
+        {badge && !collapsed && (
+          <span className={cn("rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums", BADGE_CLASS[badge.tone])}>
+            {badge.count}
+          </span>
+        )}
+        {badge && collapsed && (
+          <span
+            className={cn(
+              "absolute right-2 top-1.5 size-2 rounded-full",
+              badge.tone === "crimson" ? "bg-crimson" : badge.tone === "warn" ? "bg-warn" : "bg-gold",
+            )}
+            aria-hidden="true"
+          />
+        )}
+      </Link>
+    )
+
+    if (!collapsed) return linkEl
+
+    return (
+      <Tooltip key={item.href}>
+        <TooltipTrigger asChild>{linkEl}</TooltipTrigger>
+        <TooltipContent side="right" className="flex items-center gap-2">
+          <span>{item.label}</span>
+          {badge && (
+            <span className={cn("rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none", BADGE_CLASS[badge.tone])}>
+              {badge.count}
+            </span>
+          )}
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
+
   return (
     <aside
       aria-label="Navigazione principale"
@@ -119,68 +182,13 @@ export function Sidebar() {
                 {group.label}
               </p>
             )}
-            {group.items.map((item) => {
-              const Icon = item.icon
-              const active = isActivePath(pathname, item.href)
-              const badge = badges[item.href]
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  title={collapsed ? (badge ? `${item.label} (${badge.count})` : item.label) : undefined}
-                  className={cn(
-                    "group relative flex h-9 items-center gap-3 rounded-xl px-3 text-sm transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    collapsed && "justify-center px-0",
-                    active
-                      ? "border border-gold/30 bg-gold/12 font-medium text-foreground shadow-xs"
-                      : "border border-transparent text-muted-foreground hover:bg-sidebar-accent/70 hover:text-foreground",
-                  )}
-                >
-                  <Icon className={cn("size-4 shrink-0", active ? "text-gold" : "text-muted-foreground group-hover:text-foreground")} />
-                  {!collapsed && <span className="min-w-0 flex-1 truncate">{item.label}</span>}
-                  {badge && !collapsed && (
-                    <span className={cn("rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums", BADGE_CLASS[badge.tone])}>
-                      {badge.count}
-                    </span>
-                  )}
-                  {badge && collapsed && (
-                    <span
-                      className={cn(
-                        "absolute right-2 top-1.5 size-2 rounded-full",
-                        badge.tone === "crimson" ? "bg-crimson" : badge.tone === "warn" ? "bg-warn" : "bg-gold",
-                      )}
-                      aria-hidden="true"
-                    />
-                  )}
-                </Link>
-              )
-            })}
+            {group.items.map((item) => renderNavLink(item, false))}
           </div>
         ))}
       </nav>
 
       <div className="space-y-1 border-t border-sidebar-border px-3 py-3">
-        {SYSTEM_ITEMS.map((item) => {
-          const Icon = item.icon
-          const active = isActivePath(pathname, item.href)
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              title={collapsed ? item.label : undefined}
-              className={cn(
-                "flex h-9 items-center gap-3 rounded-xl px-3 text-xs transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                collapsed && "justify-center px-0",
-                active
-                  ? "border border-gold/30 bg-gold/12 font-medium text-foreground"
-                  : "border border-transparent text-muted-foreground hover:bg-sidebar-accent/70 hover:text-foreground",
-              )}
-            >
-              <Icon className={cn("size-4 shrink-0", active && "text-gold")} />
-              {!collapsed && <span className="truncate">{item.label}</span>}
-            </Link>
-          )
-        })}
+        {SYSTEM_ITEMS.map((item) => renderNavLink(item, true))}
 
         {!collapsed && (
           <div className="surface-inset mt-2 flex items-center gap-2.5 rounded-xl p-2">
@@ -196,7 +204,7 @@ export function Sidebar() {
           onClick={handleToggle}
           aria-label={collapsed ? "Espandi barra laterale" : "Comprimi barra laterale"}
           className={cn(
-            "flex h-8 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground",
+            "flex h-8 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             collapsed && "justify-center px-0",
           )}
         >

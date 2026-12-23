@@ -13,6 +13,7 @@
 
 /* ---------- Tema chiaro (secondario) ---------- */
 :root {
+  color-scheme: light;
   --radius: 0.875rem;
 
   --background: #f7f3ed;
@@ -32,7 +33,10 @@
   --destructive: #c41e25;
   --border: rgba(26, 20, 18, 0.11);
   --input: rgba(26, 20, 18, 0.14);
-  --ring: #c48e22;
+  --ring: #b87f12;
+
+  --scrollbar-thumb: #6b5c50;
+  --scrollbar-track: #efe8de;
 
   --ra-gold: #b87f12;
   --ra-crimson: #c41e25;
@@ -66,6 +70,7 @@
 
 /* ---------- Tema scuro Obsidian (default RetroAvia) ---------- */
 .dark {
+  color-scheme: dark;
   --background: #080606;
   --foreground: #fcf7f0;
   --card: #181311;
@@ -83,7 +88,10 @@
   --destructive: #d92d34;
   --border: rgba(252, 247, 240, 0.09);
   --input: rgba(252, 247, 240, 0.12);
-  --ring: rgba(242, 188, 82, 0.65);
+  --ring: #f2bc52;
+
+  --scrollbar-thumb: #7b6959;
+  --scrollbar-track: #0d0a08;
 
   --ra-gold: #f2bc52;
   --ra-crimson: #d92d34;
@@ -168,6 +176,9 @@
   html {
     background-color: var(--background);
     color: var(--foreground);
+    accent-color: var(--ra-gold);
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    scrollbar-width: auto;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -194,15 +205,19 @@
   inset: 0;
   pointer-events: none;
   z-index: 0;
-  background:
-    radial-gradient(60rem 36rem at 12% -6%, rgba(217, 45, 52, 0.14), transparent 62%),
-    radial-gradient(50rem 34rem at 88% 4%, rgba(242, 188, 82, 0.11), transparent 60%),
-    radial-gradient(40rem 28rem at 52% 108%, rgba(34, 211, 238, 0.06), transparent 65%);
+  background-image:
+    radial-gradient(60rem 36rem at 12% -6%, rgba(217, 45, 52, 0.15), transparent 62%),
+    radial-gradient(50rem 34rem at 88% 4%, rgba(242, 188, 82, 0.12), transparent 60%),
+    radial-gradient(40rem 28rem at 52% 108%, rgba(34, 211, 238, 0.07), transparent 65%),
+    radial-gradient(rgba(252, 247, 240, 0.045) 1px, transparent 1px);
+  background-size: auto, auto, auto, 24px 24px;
 }
 :root:not(.dark) .ra-backdrop {
-  background:
+  background-image:
     radial-gradient(55rem 30rem at 10% -8%, rgba(217, 45, 52, 0.07), transparent 60%),
-    radial-gradient(48rem 28rem at 92% 0%, rgba(242, 188, 82, 0.1), transparent 58%);
+    radial-gradient(48rem 28rem at 92% 0%, rgba(242, 188, 82, 0.11), transparent 58%),
+    radial-gradient(rgba(26, 20, 18, 0.04) 1px, transparent 1px);
+  background-size: auto, auto, 24px 24px;
 }
 
 /* ---------- Superfici & Brand Gradient ---------- */
@@ -231,6 +246,13 @@
   background: linear-gradient(90deg, #d92d34, #f2bc52);
 }
 
+.brand-cta {
+  background: linear-gradient(108deg, #e35d3b 0%, #f1a742 46%, #f6cc68 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 6px 18px -8px rgba(242, 188, 82, 0.55);
+}
+
 .brand-gradient-text {
   background: linear-gradient(90deg, #d92d34 0%, #f2bc52 100%);
   -webkit-background-clip: text;
@@ -242,7 +264,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ---------- Animazioni sobrie ---------- */
+/* ---------- Animazioni sobrie (opt-in per reduced motion) ---------- */
 @keyframes ra-fade-up {
   from {
     opacity: 0;
@@ -254,8 +276,32 @@
   }
 }
 
+@keyframes ra-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
 .animate-fade-up {
-  animation: ra-fade-up 0.28s ease-out both;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: ra-fade-up 0.28s ease-out both;
+  }
+}
+
+.ra-shimmer {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--secondary) 75%, transparent) 0%,
+    color-mix(in srgb, var(--ra-gold) 10%, var(--secondary)) 50%,
+    color-mix(in srgb, var(--secondary) 75%, transparent) 100%
+  );
+  background-size: 200% 100%;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: ra-shimmer 1.8s ease-in-out infinite;
+  }
 }
 
 .hover-lift {
@@ -268,9 +314,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-fade-up {
-    animation: none;
-  }
   .hover-lift,
   .hover-lift:hover {
     transition: none;
@@ -278,18 +321,29 @@
   }
 }
 
-/* ---------- Scrollbar sottile ---------- */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+/* ---------- Scrollbar (standard + fallback legacy) ---------- */
+* {
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: auto;
 }
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--muted-foreground) 30%, transparent);
-  border-radius: 9999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--ra-gold) 45%, transparent);
+
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+    border: 2px solid var(--scrollbar-track);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--ra-gold) 65%, var(--scrollbar-thumb));
+  }
 }

@@ -36,11 +36,62 @@ export interface CommanderInput {
   now?: Date
 }
 
+export interface EditorialDayBrief {
+  weekday: number
+  isSlotDay: boolean
+  slotFormat: "reel_hero" | "carousel" | "reel_flash" | null
+  slotLabel: string | null
+  slotShort: string
+  cadenceNote: string
+}
+
+export function getEditorialDayBrief(now: Date = new Date()): EditorialDayBrief {
+  const weekday = now.getDay() // 0=Dom, 1=Lun, 2=Mar, 3=Mer, 4=Gio, 5=Ven, 6=Sab
+  if (weekday === 2) {
+    return {
+      weekday,
+      isSlotDay: true,
+      slotFormat: "reel_hero",
+      slotLabel: "Reel Hero (20–30s)",
+      slotShort: "Mar · Reel Hero",
+      cadenceNote: "Pubblica il Reel Hero settimanale (kit 4 accessori, restauro o stampa 3D).",
+    }
+  }
+  if (weekday === 4) {
+    return {
+      weekday,
+      isSlotDay: true,
+      slotFormat: "carousel",
+      slotLabel: "Carosello 4:5 (stesso tema)",
+      slotShort: "Gio · Carosello",
+      cadenceNote: "Approfondisci il tema di Martedì con un angolo diverso (macro, confronto, storia).",
+    }
+  }
+  if (weekday === 5) {
+    return {
+      weekday,
+      isSlotDay: true,
+      slotFormat: "reel_flash",
+      slotLabel: "Extra SMM (8–15s nativo / off-desk)",
+      slotShort: "Ven · Extra SMM",
+      cadenceNote: "Video leggero off-desk (max 20s) o foto pulita. Zero repost di media già pubblicati.",
+    }
+  }
+  return {
+    weekday,
+    isSlotDay: false,
+    slotFormat: null,
+    slotLabel: null,
+    slotShort: "Preparazione / Off-desk",
+    cadenceNote: "Preparazione / Riprese off-desk o 4° Extra opzionale se i dati lo giustificano.",
+  }
+}
+
 export function buildDailyPriorities(input: CommanderInput): CommanderAction[] {
   const now = input.now ?? new Date()
   const actions: CommanderAction[] = []
   const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`
-  const weekday = now.getDay() // 0=Dom, 1=Lun, 2=Mar, 3=Mer, 4=Gio, 5=Ven, 6=Sab
+  const editorial = getEditorialDayBrief(now)
 
   // 1. Ordini da produrre/spedire
   const newOrders = input.orders.filter((o) => o.status === "new")
@@ -160,16 +211,9 @@ export function buildDailyPriorities(input: CommanderInput): CommanderAction[] {
     }
   }
 
-  // 4. Crescita & Cadenza Editoriale RetroAvia (Mar Hero / Gio Carosello / Ven Flash)
-  const expectedFormat = weekday === 2 ? "reel_hero" : weekday === 4 ? "carousel" : weekday === 5 ? "reel_flash" : null
-  const expectedLabel =
-    expectedFormat === "reel_hero"
-      ? "Reel Hero (20–30s)"
-      : expectedFormat === "carousel"
-        ? "Carosello 4:5"
-        : expectedFormat === "reel_flash"
-          ? "Reel Flash (8–10s nativo)"
-          : null
+  // 4. Crescita & Cadenza Editoriale RetroAvia (Mar Hero / Gio Carosello / Ven Extra SMM)
+  const expectedFormat = editorial.slotFormat
+  const expectedLabel = editorial.slotLabel
 
   const scheduledToday = input.contentItems.find((c) => c.scheduled_for === todayStr)
   if (expectedFormat && !scheduledToday) {
