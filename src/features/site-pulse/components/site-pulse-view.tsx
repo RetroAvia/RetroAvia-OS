@@ -2,11 +2,10 @@
 
 import { useQueryClient } from "@tanstack/react-query"
 import { Activity, AlertTriangle, ExternalLink, Eye, FileText, MousePointerClick, Radio, RefreshCw, Trophy, Users } from "lucide-react"
+import dynamic from "next/dynamic"
 import { useEffect, useState } from "react"
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { toast } from "sonner"
 
-import { ChartTooltip } from "@/components/shared/chart-tooltip"
 import { GlassCard } from "@/components/shared/glass-card"
 import { InfoTip } from "@/components/shared/info-tip"
 import { KpiCard } from "@/components/shared/kpi-card"
@@ -22,6 +21,11 @@ import { Switch } from "@/components/ui/switch"
 import { useSitePulse } from "@/lib/data/workspace-queries"
 import { formatInt } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
+
+const SitePulseTrafficChart = dynamic(
+  () => import("@/features/site-pulse/components/site-pulse-traffic-chart").then((m) => m.SitePulseTrafficChart),
+  { ssr: false, loading: () => <div className="h-64 w-full animate-pulse rounded-xl bg-secondary/40" /> },
+)
 
 export function SitePulseView() {
   const queryClient = useQueryClient()
@@ -122,18 +126,7 @@ export function SitePulseView() {
           <div className="grid gap-4 lg:grid-cols-3">
             <GlassCard className="space-y-4 lg:col-span-2">
               <SectionHeader title="Traffico giornaliero" description="Pagine viste e sessioni sul sito pubblico RetroAvia" />
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={data.daily}>
-                    <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" />
-                    <XAxis dataKey="day" stroke="var(--chart-axis)" fontSize={11} />
-                    <YAxis stroke="var(--chart-axis)" fontSize={11} />
-                    <Tooltip content={<ChartTooltip />} />
-                    <Area type="monotone" dataKey="pageviews" name="Pagine viste" stroke="#f2bc52" fill="#f2bc52" fillOpacity={0.18} />
-                    <Area type="monotone" dataKey="sessions" name="Sessioni" stroke="#22d3ee" fill="#22d3ee" fillOpacity={0.12} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
+              <SitePulseTrafficChart data={data.daily} />
             </GlassCard>
 
             <GlassCard className="space-y-4">

@@ -266,6 +266,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.cv-below-fold {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 160px;
+}
+
 /* ---------- Animazioni sobrie (opt-in per reduced motion) ---------- */
 @keyframes ra-fade-up {
   from {

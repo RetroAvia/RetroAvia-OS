@@ -2,11 +2,10 @@
 
 import { useQueryClient } from "@tanstack/react-query"
 import { ArrowDownRight, ArrowUpRight, BarChart3, Download, Pencil, PiggyBank, Plus, Scale, Search, Trash2, TrendingUp, Wallet } from "lucide-react"
+import dynamic from "next/dynamic"
 import { useMemo, useState } from "react"
-import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { toast } from "sonner"
 
-import { ChartTooltip } from "@/components/shared/chart-tooltip"
 import { GlassCard } from "@/components/shared/glass-card"
 import { InfoTip } from "@/components/shared/info-tip"
 import { KpiCard } from "@/components/shared/kpi-card"
@@ -37,6 +36,11 @@ import {
 import { centsToInput, formatDate, formatEur, parseEurToCents, todayIso } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
 import { parseChannels, type ChannelConfig, type RosTransaction, type TransactionCategory, type TransactionType } from "@/types/domain"
+
+const FinanceMonthlyChart = dynamic(
+  () => import("@/features/finance/components/finance-monthly-chart").then((m) => m.FinanceMonthlyChart),
+  { ssr: false, loading: () => <div className="h-64 w-full animate-pulse rounded-xl bg-secondary/40" /> },
+)
 
 const TX_CATEGORY_LABELS: Record<TransactionCategory, string> = {
   sale: "Cessione",
@@ -263,19 +267,7 @@ export function FinanceView() {
             description="Confronto rapido tra entrate, spese e guadagno netto (€)"
             action={<InfoTip term="stima_mese" />}
           />
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={chartData}>
-                <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" />
-                <XAxis dataKey="label" stroke="var(--chart-axis)" fontSize={12} />
-                <YAxis stroke="var(--chart-axis)" fontSize={12} />
-                <Tooltip content={<ChartTooltip currency />} />
-                <Bar dataKey="entrate" name="Entrate" fill="#f2bc52" radius={[6, 6, 0, 0]} />
-                <Bar dataKey="uscite" name="Spese" fill="#d92d34" radius={[6, 6, 0, 0]} />
-                <Line type="monotone" dataKey="netto" name="Guadagno netto" stroke="#22d3ee" strokeWidth={2.5} dot={{ r: 3 }} />
-              </ComposedChart>
-            </ResponsiveContainer>
-          </div>
+          <FinanceMonthlyChart data={chartData} />
         </GlassCard>
 
         <GlassCard className="space-y-4">

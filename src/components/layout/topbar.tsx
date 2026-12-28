@@ -2,14 +2,19 @@
 
 import { HelpCircle, LogOut, Menu, Moon, Plus, Search, Sun, Undo2, X } from "lucide-react"
 import { useTheme } from "next-themes"
+import dynamic from "next/dynamic"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
 import { BrandLogo } from "@/components/layout/brand-logo"
-import { GlossaryDialog } from "@/components/layout/glossary-dialog"
 import { useNavBadges } from "@/components/layout/sidebar"
+
+const GlossaryDialog = dynamic(
+  () => import("@/components/layout/glossary-dialog").then((m) => m.GlossaryDialog),
+  { ssr: false },
+)
 import { Button } from "@/components/ui/button"
 import { ALL_NAV_ITEMS, isActivePath, MOBILE_PRIMARY_NAV, NAV_GROUPS, SYSTEM_ITEMS } from "@/config/nav"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
@@ -36,6 +41,7 @@ export function Topbar() {
   const lastUndo = useUndoStore((s) => s.lastUndo)
   const { runLastUndo } = useUndoToast()
   const [guideOpen, setGuideOpen] = useState(false)
+  const [guideMounted, setGuideMounted] = useState(false)
   const [undoing, setUndoing] = useState(false)
 
   const activeNav = ALL_NAV_ITEMS.find((item) => isActivePath(pathname, item.href))
@@ -142,7 +148,10 @@ export function Topbar() {
         <Button
           variant="outline"
           size="icon-sm"
-          onClick={() => setGuideOpen(true)}
+          onClick={() => {
+            setGuideMounted(true)
+            setGuideOpen(true)
+          }}
           aria-label="Apri guida semplice e regole Zero P.IVA"
           title="Guida semplice e regole Zero P.IVA"
           className="md:h-8 md:w-auto md:px-3"
@@ -165,7 +174,7 @@ export function Topbar() {
           <LogOut className="size-4" />
         </Button>
       </div>
-      <GlossaryDialog open={guideOpen} onOpenChange={setGuideOpen} />
+      {guideMounted ? <GlossaryDialog open={guideOpen} onOpenChange={setGuideOpen} /> : null}
     </header>
   )
 }

@@ -1,11 +1,17 @@
 "use client"
 
-import { CommandPalette } from "@/components/layout/command-palette"
+import dynamic from "next/dynamic"
+
 import { SessionUserProvider, type SessionUser } from "@/components/layout/session-user-context"
 import { Sidebar } from "@/components/layout/sidebar"
 import { MobileNav, Topbar } from "@/components/layout/topbar"
 import { cn } from "@/lib/utils"
 import { useUiStore } from "@/stores/ui-store"
+
+const CommandPalette = dynamic(
+  () => import("@/components/layout/command-palette").then((m) => m.CommandPalette),
+  { ssr: false },
+)
 
 export function AppShell({ user, children }: { user: SessionUser; children: React.ReactNode }) {
   const collapsed = useUiStore((s) => s.sidebarCollapsed)
