@@ -170,6 +170,41 @@ export function FinanceView() {
     })
   }, [transactions, filterType, filterCat, txSearch, channelLabelMap])
 
+  const syncToPersonalOs = async () => {
+    const payload = {
+      transactions: transactions.map((t) => ({
+        date: t.occurred_on,
+        type: t.type,
+        channel: t.channel,
+        description: t.description,
+        amount_cents: t.amount_cents,
+      })),
+    }
+    const content = JSON.stringify(payload, null, 2)
+    try {
+      const res = await fetch("http://127.0.0.1:3131/api/vault/finance/retroavia/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "json", content }),
+        signal: AbortSignal.timeout(3000),
+      })
+      if (res.ok) {
+        const data = (await res.json()) as { imported?: number }
+        toast.success(`Sincronizzato con Personal OS (${data.imported ?? 0} nuovi movimenti)`)
+        return
+      }
+    } catch {
+      // Fallback: copy & download JSON when PC server isn't reachable
+    }
+    try {
+      await navigator.clipboard.writeText(content)
+    } catch {
+      // ignore clipboard refusal
+    }
+    downloadTextFile(`retroavia-personal-os-bridge-${todayIso()}.json`, content, "application/json;charset=utf-8")
+    toast.info("Personal OS locale non raggiungibile: Bridge JSON scaricato e copiato.")
+  }
+
   const exportCsv = () => {
     const csv = toCsv(
       ["Data", "Tipo", "Categoria", "Canale", "Descrizione", "Importo EUR"],
@@ -206,6 +241,9 @@ export function FinanceView() {
         description="Vedi sempre quanti soldi hai davvero, come dividerli in 3 salvadanai e quanto sei vicino alle soglie di attenzione senza Partita IVA."
         actions={
           <>
+            <Button variant="secondary" size="sm" onClick={syncToPersonalOs}>
+              <Zap className="size-3.5 text-cyan" /> Sync Personal OS
+            </Button>
             <Button variant="outline" size="sm" onClick={exportCsv}>
               <Download className="size-3.5" /> Scarica Excel/CSV
             </Button>

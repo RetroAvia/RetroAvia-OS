@@ -40,7 +40,7 @@ import { SectionHeader } from "@/components/shared/section-header"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { buildGeminiProPrompt } from "@/features/ai/engine/prompt-builder"
-import { isBackupOverdue } from "@/features/automation/engine/autopilot-engine"
+import { buildDailyExecutiveDigest, isBackupOverdue } from "@/features/automation/engine/autopilot-engine"
 import { runFullJsonBackup, useAutopilot } from "@/features/automation/hooks/use-autopilot"
 import {
   type ActionPriority,
@@ -210,6 +210,22 @@ export function DashboardView() {
     return peak
   }, [finance.monthlySeries])
 
+  const copyExecutiveDigest = async () => {
+    const digest = buildDailyExecutiveDigest({
+      healthOverall: health.overall,
+      healthGrade: health.grade,
+      activeOrdersCount,
+      criticalCount,
+      lowStockCount: materials.filter((m) => Number(m.stock_qty) <= Number(m.min_stock_qty) && Number(m.min_stock_qty) > 0).length,
+      mtdProfitEur: finance.monthNetCents / 100,
+      cashEur: finance.currentCashCents / 100,
+      slotShort: editorial.slotShort,
+      dateLabel: todayLabel,
+    })
+    await navigator.clipboard.writeText(digest)
+    toast.success("Digest operativo copiato negli appunti.")
+  }
+
   const copyGeminiProSnapshot = async () => {
     const prompt = buildGeminiProPrompt(
       "weekly_viral_plan",
@@ -338,6 +354,33 @@ export function DashboardView() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={copyExecutiveDigest} className="h-auto rounded-xl py-2 text-xs">
+              <Copy className="size-3.5 text-cyan" /> Copia Digest
+            </Button>
+            <a
+              href="https://personal-os-hub.vercel.app"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="surface-inset hover-lift inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium text-foreground"
+            >
+              <Rocket className="size-3.5 text-gold" /> Personal OS
+            </a>
+            <a
+              href="https://vitruvian-omega.vercel.app"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="surface-inset hover-lift inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium text-foreground"
+            >
+              <Activity className="size-3.5 text-emerald" /> Vitruvian
+            </a>
+            <a
+              href="https://arachnoforge.vercel.app"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="surface-inset hover-lift inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium text-foreground"
+            >
+              <Target className="size-3.5 text-crimson" /> ArachnoForge
+            </a>
             <Link
               href="/viral"
               className="surface-inset hover-lift flex items-center gap-2 rounded-xl px-3 py-2 text-xs transition-colors"

@@ -1064,3 +1064,27 @@ export function computeCustomerIntelligence(
     })
     .sort((a, b) => b.totalSpentCents - a.totalSpentCents || b.ordersCount - a.ordersCount)
 }
+
+export interface DailyExecutiveDigestInput {
+  healthOverall: number
+  healthGrade: "S" | "A" | "B" | "C"
+  activeOrdersCount: number
+  criticalCount: number
+  lowStockCount: number
+  mtdProfitEur: number
+  cashEur: number
+  slotShort: string
+  dateLabel: string
+}
+
+/** 0-token executive digest string (RetroAvia Brand Guard compliant: no forbidden words, no PII). */
+export function buildDailyExecutiveDigest(input: DailyExecutiveDigestInput): string {
+  const lines = [
+    `RetroAvia OS — Digest ${input.dateLabel}`,
+    `Salute Workspace: ${Math.round(input.healthOverall)}/100 (Grado ${input.healthGrade})`,
+    `Ordini attivi: ${input.activeOrdersCount} | Azioni urgenti: ${input.criticalCount} | Scorte basse: ${input.lowStockCount}`,
+    `Cassa: ${input.cashEur.toFixed(0)} EUR | Margine mese: ${input.mtdProfitEur.toFixed(0)} EUR`,
+    `Slot editoriale oggi: ${input.slotShort}`,
+  ]
+  return lines.join("\n")
+}
