@@ -6,6 +6,7 @@ import {
   Bot,
   Boxes,
   CalendarClock,
+  CalendarPlus,
   CheckCircle2,
   Clapperboard,
   Copy,
@@ -27,7 +28,7 @@ import {
   Zap,
 } from "lucide-react"
 import Link from "next/link"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 
 import { GlassCard } from "@/components/shared/glass-card"
@@ -48,6 +49,12 @@ import {
   type CommanderAction,
   getEditorialDayBrief,
 } from "@/features/commander/engine/priority-engine"
+import {
+  buildGoogleCalendarLink,
+  fetchPersonalOsCalendarContext,
+  type PersonalOsCalendarContext,
+  pickProductionSlot,
+} from "@/features/commander/lib/calendar-bridge"
 import { computeComplianceStatus } from "@/features/finance/engine/compliance"
 import { computeFinanceSummary } from "@/features/finance/engine/finance"
 import { computeMaxBuildableUnits } from "@/features/inventory/engine/bom"
@@ -118,6 +125,28 @@ export function DashboardView() {
   const [briefLoading, setBriefLoading] = useState(false)
   const [backupDismissed, setBackupDismissed] = useState(false)
   const [backupBusy, setBackupBusy] = useState(false)
+  const [calendarCtx, setCalendarCtx] = useState<PersonalOsCalendarContext | null>(null)
+
+  useEffect(() => {
+    let active = true
+    void fetchPersonalOsCalendarContext().then((ctx) => {
+      if (active && ctx) setCalendarCtx(ctx)
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const prodSlot = useMemo(() => pickProductionSlot(calendarCtx), [calendarCtx])
+  const calendarBlockUrl = useMemo(() => {
+    const startDate = calendarCtx?.bestFreeSlot?.startIso ? new Date(calendarCtx.bestFreeSlot.startIso) : undefined
+    return buildGoogleCalendarLink({
+      title: "RetroAvia · Sessione Workbench",
+      details: "Pianificato da RetroAvia-OS Dashboard.",
+      startDate,
+      durationMin: Math.min(90, Math.max(45, calendarCtx?.bestFreeSlot?.minutes ?? 60)),
+    })
+  }, [calendarCtx])
 
   const settings = settingsQ.data ?? null
   const channels = parseChannels(settings?.default_channels)
@@ -404,6 +433,23 @@ export function DashboardView() {
                 </p>
               </div>
             </button>
+            <a
+              href={calendarBlockUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="surface-inset hover-lift flex items-center gap-2 rounded-xl px-3 py-2 text-xs transition-colors"
+              title="Pianifica sessione workbench su Google Calendar"
+            >
+              <CalendarPlus className={cn("size-4 shrink-0", prodSlot?.kind === "active" ? "text-gold" : "text-emerald")} />
+              <div className="leading-tight">
+                <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                  {prodSlot ? prodSlot.detail : "Google Calendar"}
+                </p>
+                <p className="font-medium text-foreground">
+                  {prodSlot ? prodSlot.label : "Blocca Workbench"}
+                </p>
+              </div>
+            </a>
           </div>
         </div>
       </GlassCard>

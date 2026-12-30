@@ -654,40 +654,40 @@ export function parseRawInsightsText(rawText: string): { parsed: ParsedInsights;
   }
 
   matchNum([
-    /(?:views?|visualizzazioni|riproduzioni)\s*[:=\-]?\s*([0-9.,]+[km]?)/i,
+    /(?:views?|visualizzazioni|riproduzioni)\s*[:=-]?\s*([0-9.,]+[km]?)/i,
     /([0-9.,]+[km]?)\s*(?:views?|visualizzazioni|riproduzioni)/i,
   ], "views")
   matchNum([
-    /(?:avg\.?\s*watch|tempo medio|watch\s*time|durata media)\s*[:=\-]?\s*(\d+:\d{1,2}|[0-9.,]+\s*s?)/i,
+    /(?:avg\.?\s*watch|tempo medio|watch\s*time|durata media)\s*[:=-]?\s*(\d+:\d{1,2}|[0-9.,]+\s*s?)/i,
   ], "avg_watch_sec", true)
   matchNum([
-    /(?:duration|durata(?:\s+video)?)\s*[:=\-]?\s*(\d+:\d{1,2}|[0-9.,]+\s*s?)/i,
+    /(?:duration|durata(?:\s+video)?)\s*[:=-]?\s*(\d+:\d{1,2}|[0-9.,]+\s*s?)/i,
   ], "duration_sec", true)
   matchNum([
-    /(?:hook(?:\s*3s)?|skip\s*rate|ritenzione\s*3s)\s*[:=\-]?\s*([0-9.,]+)\s*%?/i,
+    /(?:hook(?:\s*3s)?|skip\s*rate|ritenzione\s*3s)\s*[:=-]?\s*([0-9.,]+)\s*%?/i,
     /([0-9.,]+)\s*%\s*(?:hook|3s)/i,
   ], "hook_3s_pct")
   matchNum([
-    /(?:likes?|mi\s*piace)\s*[:=\-]?\s*([0-9.,]+[km]?)/i,
+    /(?:likes?|mi\s*piace)\s*[:=-]?\s*([0-9.,]+[km]?)/i,
     /([0-9.,]+[km]?)\s*(?:likes?|mi\s*piace)/i,
   ], "likes")
   matchNum([
-    /(?:comments?|commenti)\s*[:=\-]?\s*([0-9.,]+[km]?)/i,
+    /(?:comments?|commenti)\s*[:=-]?\s*([0-9.,]+[km]?)/i,
     /([0-9.,]+[km]?)\s*(?:comments?|commenti)/i,
   ], "comments")
   matchNum([
-    /(?:saves?|salvataggi|salvati)\s*[:=\-]?\s*([0-9.,]+[km]?)/i,
+    /(?:saves?|salvataggi|salvati)\s*[:=-]?\s*([0-9.,]+[km]?)/i,
     /([0-9.,]+[km]?)\s*(?:saves?|salvataggi|salvati)/i,
   ], "saves")
   matchNum([
-    /(?:shares?|condivisioni|invii|inviati)\s*[:=\-]?\s*([0-9.,]+[km]?)/i,
+    /(?:shares?|condivisioni|invii|inviati)\s*[:=-]?\s*([0-9.,]+[km]?)/i,
     /([0-9.,]+[km]?)\s*(?:shares?|condivisioni|invii)/i,
   ], "shares")
   matchNum([
-    /(?:dm(?:\s*ricevuti)?|messaggi)\s*[:=\-]?\s*([0-9.,]+[km]?)/i,
+    /(?:dm(?:\s*ricevuti)?|messaggi)\s*[:=-]?\s*([0-9.,]+[km]?)/i,
   ], "dm_received")
   matchNum([
-    /(?:orders?|ordini(?:\s*generati)?)\s*[:=\-]?\s*([0-9.,]+[km]?)/i,
+    /(?:orders?|ordini(?:\s*generati)?)\s*[:=-]?\s*([0-9.,]+[km]?)/i,
   ], "orders_generated")
 
   return { parsed, matchedFields }

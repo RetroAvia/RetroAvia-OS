@@ -39,8 +39,33 @@ interface ContentRow {
   deleted_at: string | null
 }
 
+const bridgeHits = new Map<string, number[]>()
+
+function allowBridgeRequest(ip: string): boolean {
+  const now = Date.now()
+  const windowMs = 60_000
+  const recent = (bridgeHits.get(ip) ?? []).filter((t) => now - t < windowMs)
+  if (recent.length >= 30) {
+    bridgeHits.set(ip, recent)
+    return false
+  }
+  recent.push(now)
+  bridgeHits.set(ip, recent)
+  if (bridgeHits.size > 200) {
+    for (const [k, v] of bridgeHits) {
+      if (v.length === 0 || now - v[v.length - 1] >= windowMs) bridgeHits.delete(k)
+    }
+  }
+  return true
+}
+
 /** Sanitized read-only summary bridge for Personal OS (zero PII, zero secrets, constant-time Bearer check). */
 export async function GET(request: Request) {
+  const clientIp = (request.headers.get("x-forwarded-for") ?? "local").split(",")[0]?.trim() || "local"
+  if (!allowBridgeRequest(clientIp)) {
+    return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 })
+  }
+
   const secret = process.env.OS_BRIDGE_SECRET?.trim() ?? ""
   if (!secret) {
     return NextResponse.json({ error: "OS_BRIDGE_SECRET non configurato" }, { status: 503 })

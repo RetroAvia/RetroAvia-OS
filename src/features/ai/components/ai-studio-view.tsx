@@ -388,7 +388,7 @@ export function AiStudioView() {
 
   const saveOutputToHooks = async () => {
     if (!freeOutput.trim()) return
-    const firstLine = freeOutput.split("\n").map((l) => l.replace(/^\d+[\).\s-]+/, "").trim()).find(Boolean) ?? freeOutput.slice(0, 140)
+    const firstLine = freeOutput.split("\n").map((l) => l.replace(/^\d+[).\s-]+/, "").trim()).find(Boolean) ?? freeOutput.slice(0, 140)
     const supabase = createClient()
     const { error } = await supabase.from("ros_hooks").insert({
       text: firstLine.slice(0, 220),
