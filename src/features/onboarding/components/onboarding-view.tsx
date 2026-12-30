@@ -8,6 +8,7 @@ import { toast } from "sonner"
 
 import { GlassCard } from "@/components/shared/glass-card"
 import { PageHeader } from "@/components/shared/page-header"
+import { RadialGauge } from "@/components/shared/radial-gauge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -22,9 +23,10 @@ import {
 } from "@/config/retroavia-presets"
 import { logActivity } from "@/features/safety/api/safety-api"
 import { parseCsvRows } from "@/lib/csv"
-import { useRosMaterials, useRosProducts, useRosSettings } from "@/lib/data/workspace-queries"
+import { useRosBomItems, useRosMaterials, useRosProducts, useRosSettings } from "@/lib/data/workspace-queries"
 import { centsToInput, formatEur, parseEurToCents } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
+import { useAutopilotStore } from "@/stores/autopilot-store"
 import type { MaterialCategory, MaterialUnit } from "@/types/domain"
 
 interface StockDraftRow {
@@ -55,6 +57,8 @@ export function OnboardingView() {
   const settingsQuery = useRosSettings()
   const productsQuery = useRosProducts()
   const materialsQuery = useRosMaterials()
+  const bomQuery = useRosBomItems()
+  const lastBackupAt = useAutopilotStore((s) => s.lastBackupAt)
 
   const [step, setStep] = useState(1)
   const [busy, setBusy] = useState(false)
@@ -369,6 +373,16 @@ export function OnboardingView() {
     { n: 4, title: "Viral & Template" },
   ]
 
+  const readinessChecks = [
+    { label: "Cassa & Obiettivi impostati", done: Boolean(settingsQuery.data && (settingsQuery.data.monthly_revenue_goal_cents > 0 || settingsQuery.data.initial_cash_cents > 0)) },
+    { label: "Prodotti a catalogo", done: (productsQuery.data?.length ?? 0) > 0 },
+    { label: "Collegamenti BOM attivi", done: (bomQuery.data?.length ?? 0) > 0 },
+    { label: "Scorte reali inserite (> 0)", done: (materialsQuery.data ?? []).some((m) => Number(m.stock_qty) > 0) },
+    { label: "Canali approvati attivi", done: Array.isArray(settingsQuery.data?.default_channels) && settingsQuery.data.default_channels.length > 0 },
+    { label: "Backup JSON locale eseguito", done: Boolean(lastBackupAt) },
+  ]
+  const readinessScore = Math.round((readinessChecks.filter((c) => c.done).length / readinessChecks.length) * 100)
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -376,6 +390,25 @@ export function OnboardingView() {
         title="Configurazione Iniziale"
         description="Carica in 3 minuti cassa reale, catalogo con Distinta Base (BOM), scorte attuali e storico Reel. Tutto resta sempre modificabile e reversibile."
       />
+
+      <GlassCard className="ra-hero-sheen flex flex-col gap-4 border-gold/25 p-4 sm:flex-row sm:items-center">
+        <RadialGauge
+          value={readinessScore}
+          size={80}
+          strokeWidth={7}
+          label="Prontezza Workspace"
+          sublabel="Setup"
+          tone={readinessScore >= 85 ? "emerald" : readinessScore >= 50 ? "gold" : "crimson"}
+        />
+        <div className="grid flex-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+          {readinessChecks.map((chk) => (
+            <div key={chk.label} className="surface-inset flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs">
+              <CheckCircle2 className={`size-3.5 shrink-0 ${chk.done ? "text-emerald" : "text-muted-foreground/50"}`} />
+              <span className={chk.done ? "text-foreground" : "text-muted-foreground"}>{chk.label}</span>
+            </div>
+          ))}
+        </div>
+      </GlassCard>
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {steps.map((s) => (

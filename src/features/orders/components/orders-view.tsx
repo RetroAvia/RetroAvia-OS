@@ -5,15 +5,19 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  CalendarClock,
   CheckCircle2,
   Clock,
+  Download,
   ExternalLink,
+  Eye,
   FileText,
   KanbanSquare,
   Pencil,
   Plus,
   Radio,
   Search,
+  Table2,
   Trash2,
   Truck,
   Wallet,
@@ -32,8 +36,10 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { NativeSelect } from "@/components/ui/native-select"
+import { computeOrderBomReadiness } from "@/features/automation/engine/autopilot-engine"
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
+import { downloadTextFile, toCsv } from "@/lib/csv"
 import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
 import {
   useRosBomItems,
@@ -48,6 +54,7 @@ import {
 import { formatEur, formatRelativeDays, todayIso } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
 import { safeExternalUrl } from "@/lib/utils"
+import { useAutopilotStore } from "@/stores/autopilot-store"
 import { parseChannels, type OrderStatus, type RosOrder, type RosShipment } from "@/types/domain"
 
 const NewOrderModal = dynamic(
@@ -64,6 +71,10 @@ const ShipOrderModal = dynamic(
 )
 const ReceiptModal = dynamic(
   () => import("@/features/orders/components/order-fulfillment-modals").then((m) => m.ReceiptModal),
+  { ssr: false },
+)
+const OrderInspectorDrawer = dynamic(
+  () => import("@/features/orders/components/order-inspector-drawer").then((m) => m.OrderInspectorDrawer),
   { ssr: false },
 )
 
@@ -116,6 +127,8 @@ export function OrdersView() {
   const [editOrder, setEditOrder] = useState<RosOrder | null>(null)
   const [receiptOrder, setReceiptOrder] = useState<RosOrder | null>(null)
   const [shipOrder, setShipOrder] = useState<RosOrder | null>(null)
+  const [inspectOrder, setInspectOrder] = useState<RosOrder | null>(null)
+  const [viewMode, setViewMode] = useState<"kanban" | "table" | "timeline">("kanban")
   const [showCancelled, setShowCancelled] = useState(false)
   const [search, setSearch] = useState("")
   const [channelFilter, setChannelFilter] = useState("all")
@@ -214,14 +227,29 @@ export function OrdersView() {
         summary: `Ordine ${order.order_code}: ${order.status} -> ${nextStatus}`,
         beforeData: { status: order.status, delivered_at: order.delivered_at },
       })
-      notifyWithUndo(`Ordine ${order.order_code} aggiornato`, act)
+
+      let autoSyncedWb = false
+      if (nextStatus === "in_progress" && useAutopilotStore.getState().autoSyncWorkbenchOnStart) {
+        autoSyncedWb = await syncWorkbench(order, 55, { silent: true })
+      }
+
+      notifyWithUndo(
+        autoSyncedWb
+          ? `Ordine ${order.order_code} avviato + Banco Live sincronizzato!`
+          : `Ordine ${order.order_code} aggiornato`,
+        act,
+      )
       invalidateRosKeys(queryClient, ROS_KEYS.orders)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Errore cambio stato")
     }
   }
 
-  const syncWorkbench = async (order: RosOrder) => {
+  const syncWorkbench = async (
+    order: RosOrder,
+    progressPct = 55,
+    opts?: { silent?: boolean },
+  ): Promise<boolean> => {
     const items = itemsByOrder.get(order.id) ?? []
     const firstItem = items[0]
     const title = firstItem?.product_name_snapshot ?? `Lavorazione ${order.order_code}`
@@ -234,17 +262,49 @@ export function OrdersView() {
       const { error } = await supabase.rpc("ros_update_workbench", {
         p_title_it: title,
         p_status_note_it: `In lavorazione sul banco · rif. ${order.order_code}`,
-        p_progress_pct: 55,
+        p_progress_pct: Math.max(0, Math.min(100, progressPct)),
         p_category: inferredCategory,
         p_eta_text_it: "In preparazione",
         p_is_active: true,
       })
       if (error) throw new Error(error.message)
-      toast.success("Riquadro pubblico 'Banco Live' aggiornato sul sito!")
+      if (!opts?.silent) toast.success("Riquadro pubblico 'Banco Live' aggiornato sul sito!")
       void queryClient.invalidateQueries({ queryKey: ["ros", "site-pulse"] })
+      return true
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Errore aggiornamento Banco Live")
+      if (!opts?.silent) toast.error(err instanceof Error ? err.message : "Errore aggiornamento Banco Live")
+      return false
     }
+  }
+
+  const toggleFollowup = async (order: RosOrder) => {
+    const supabase = createClient()
+    const nextVal = !order.followup_done
+    const { error } = await supabase.from("ros_orders").update({ followup_done: nextVal }).eq("id", order.id)
+    if (error) return toast.error(error.message)
+    toast.success(nextVal ? "Follow-up segnato completato!" : "Follow-up riaperto.")
+    invalidateRosKeys(queryClient, ROS_KEYS.orders)
+  }
+
+  const exportOrdersCsv = () => {
+    const csv = toCsv(
+      ["Codice", "Stato", "Canale", "Cliente", "Subtotale EUR", "Netto EUR", "Scadenza", "Creato"],
+      filteredOrders.map((o) => {
+        const cust = o.customer_id ? customerMap.get(o.customer_id)?.name ?? "" : ""
+        return [
+          o.order_code,
+          o.status,
+          channelLabelMap.get(o.channel) ?? o.channel,
+          cust,
+          (o.subtotal_cents / 100).toFixed(2).replace(".", ","),
+          (o.net_profit_cents / 100).toFixed(2).replace(".", ","),
+          o.due_date ?? "",
+          o.created_at.slice(0, 10),
+        ]
+      }),
+    )
+    downloadTextFile(`retroavia-ordini-${todayIso()}.csv`, csv, "text/csv;charset=utf-8")
+    toast.success("CSV ordini filtrati esportato!")
   }
 
   const deleteOrder = async (order: RosOrder) => {
@@ -294,6 +354,10 @@ export function OrdersView() {
         ? order.net_profit_cents
         : order.subtotal_cents + order.shipping_charged_cents - order.shipping_cost_cents - order.platform_fee_cents - order.materials_cost_cents
     const isDragging = draggedOrderId === order.id
+    const bomReadiness =
+      order.status === "new" && !order.stock_deducted
+        ? computeOrderBomReadiness(items, products, bomItems, materials, settings, false)
+        : null
 
     return (
       <GlassCard
@@ -311,7 +375,14 @@ export function OrdersView() {
         className={`cursor-grab space-y-2.5 p-3.5 transition-all active:cursor-grabbing ${isOverdue ? "border-crimson/45 bg-crimson/5" : ""} ${isDragging ? "scale-[0.98] opacity-55 ring-2 ring-gold/60" : ""}`}
       >
         <div className="flex items-start justify-between gap-2">
-          <span className="font-mono text-xs font-bold text-gold">{order.order_code}</span>
+          <button
+            type="button"
+            onClick={() => setInspectOrder(order)}
+            className="cursor-pointer font-mono text-xs font-bold text-gold hover:underline"
+            title="Apri ispettore ordine"
+          >
+            {order.order_code}
+          </button>
           <Badge variant="outline" className="text-[10px]">
             {channelLabelMap.get(order.channel) ?? order.channel}
           </Badge>
@@ -320,6 +391,13 @@ export function OrdersView() {
           <p className="text-sm font-medium leading-snug">{items[0]?.product_name_snapshot ?? "Ordine personalizzato"}</p>
           {cust && <p className="text-xs text-muted-foreground">{cust.name}</p>}
           {items[0]?.custom_theme && <p className="text-[11px] text-cyan">Tema: {items[0].custom_theme}</p>}
+          {bomReadiness?.hasBom && (
+            <div className="pt-0.5">
+              <Badge variant={bomReadiness.ready ? "emerald" : "crimson"} className="px-1.5 py-0 text-[10px]">
+                {bomReadiness.ready ? "BOM Pronto" : `Mancano ${bomReadiness.missingCount} pezzi`}
+              </Badge>
+            </div>
+          )}
           {order.notes?.trim() && (
             <p className="truncate text-[11px] text-muted-foreground/80" title={order.notes}>
               {order.notes}
@@ -400,6 +478,15 @@ export function OrdersView() {
             variant="ghost"
             size="icon-sm"
             className="size-7"
+            title="Apri dettaglio & margini"
+            onClick={() => setInspectOrder(order)}
+          >
+            <Eye className="size-3.5 text-cyan" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="size-7"
             title="Ricevuta di cessione privata"
             onClick={() => setReceiptOrder(order)}
           >
@@ -429,6 +516,9 @@ export function OrdersView() {
         description="Quando avvii un ordine, i materiali si scalano da soli dal magazzino. Se lo annulli o lo elimini, ritornano automaticamente in casa."
         actions={
           <>
+            <Button variant="outline" size="sm" onClick={exportOrdersCsv}>
+              <Download className="size-3.5" /> CSV
+            </Button>
             <Button variant="outline" size="sm" onClick={() => setShowCancelled((v) => !v)}>
               Annullati ({visibleCancelled.length})
             </Button>
@@ -466,6 +556,32 @@ export function OrdersView() {
                 </option>
               ))}
             </NativeSelect>
+            <div className="surface-inset inline-flex shrink-0 items-center gap-1 rounded-xl p-1">
+              <Button
+                variant={viewMode === "kanban" ? "brand" : "ghost"}
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setViewMode("kanban")}
+              >
+                <KanbanSquare className="size-3.5" /> Kanban
+              </Button>
+              <Button
+                variant={viewMode === "table" ? "brand" : "ghost"}
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setViewMode("table")}
+              >
+                <Table2 className="size-3.5" /> Tabella
+              </Button>
+              <Button
+                variant={viewMode === "timeline" ? "brand" : "ghost"}
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setViewMode("timeline")}
+              >
+                <CalendarClock className="size-3.5" /> Scadenze
+              </Button>
+            </div>
           </div>
         </>
       )}
@@ -481,6 +597,123 @@ export function OrdersView() {
             </Button>
           }
         />
+      ) : viewMode === "table" ? (
+        <div className="ra-table-wrap" role="region" aria-label="Tabella ordini RetroAvia">
+          <table className="ra-table">
+            <thead>
+              <tr>
+                <th>Codice</th>
+                <th>Prodotto & Tema</th>
+                <th>Cliente</th>
+                <th>Canale</th>
+                <th>Stato</th>
+                <th>Totale</th>
+                <th>Netto</th>
+                <th>Scadenza</th>
+                <th>Azioni</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredOrders.map((o) => {
+                const items = itemsByOrder.get(o.id) ?? []
+                const cust = o.customer_id ? customerMap.get(o.customer_id) : null
+                const colLabel = COLUMNS.find((c) => c.status === o.status)?.label ?? o.status
+                return (
+                  <tr key={o.id}>
+                    <td data-label="Codice">
+                      <button
+                        type="button"
+                        onClick={() => setInspectOrder(o)}
+                        className="cursor-pointer font-mono text-xs font-bold text-gold hover:underline"
+                      >
+                        {o.order_code}
+                      </button>
+                    </td>
+                    <td data-label="Prodotto">
+                      <span className="font-medium">{items[0]?.product_name_snapshot ?? "Ordine personalizzato"}</span>
+                      {items[0]?.custom_theme && <span className="block text-[11px] text-cyan">{items[0].custom_theme}</span>}
+                    </td>
+                    <td data-label="Cliente">{cust?.name ?? "Privato"}</td>
+                    <td data-label="Canale">
+                      <Badge variant="outline">{channelLabelMap.get(o.channel) ?? o.channel}</Badge>
+                    </td>
+                    <td data-label="Stato">
+                      <Badge variant={o.status === "delivered" ? "emerald" : o.status === "cancelled" ? "crimson" : "gold"}>
+                        {colLabel}
+                      </Badge>
+                    </td>
+                    <td data-label="Totale" className="font-mono tabular-nums">{formatEur(o.subtotal_cents)}</td>
+                    <td data-label="Netto" className={`font-mono font-semibold tabular-nums ${o.net_profit_cents >= 0 ? "text-emerald" : "text-crimson"}`}>
+                      {formatEur(o.net_profit_cents)}
+                    </td>
+                    <td data-label="Scadenza" className="text-xs text-muted-foreground">
+                      {o.due_date ? formatRelativeDays(o.due_date) : "—"}
+                    </td>
+                    <td>
+                      <div className="flex items-center gap-1">
+                        <Button variant="ghost" size="icon-sm" className="size-7" onClick={() => setInspectOrder(o)} title="Ispettore">
+                          <Eye className="size-3.5 text-cyan" />
+                        </Button>
+                        <Button variant="ghost" size="icon-sm" className="size-7" onClick={() => setReceiptOrder(o)} title="Ricevuta">
+                          <FileText className="size-3.5 text-gold" />
+                        </Button>
+                        <Button variant="ghost" size="icon-sm" className="size-7" onClick={() => setEditOrder(o)} title="Modifica">
+                          <Pencil className="size-3.5" />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : viewMode === "timeline" ? (
+        <div className="grid gap-4 lg:grid-cols-3">
+          {(() => {
+            const plus3 = new Date(Date.now() + 3 * 86_400_000)
+            const plus3Iso = `${plus3.getFullYear()}-${String(plus3.getMonth() + 1).padStart(2, "0")}-${String(plus3.getDate()).padStart(2, "0")}`
+            const openFiltered = filteredOrders.filter((o) => o.status !== "delivered" && o.status !== "cancelled")
+            const groups = [
+              { id: "urgent", title: "Scaduti / Oggi", tone: "crimson" as const, list: openFiltered.filter((o) => o.due_date && o.due_date <= today) },
+              { id: "soon", title: "Prossimi 3 giorni", tone: "gold" as const, list: openFiltered.filter((o) => o.due_date && o.due_date > today && o.due_date <= plus3Iso) },
+              { id: "later", title: "Oltre / Senza scadenza", tone: "cyan" as const, list: openFiltered.filter((o) => !o.due_date || o.due_date > plus3Iso) },
+            ]
+            return groups.map((g) => (
+              <GlassCard key={g.id} className="space-y-3 p-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-sm font-semibold">{g.title}</h3>
+                  <Badge variant={g.tone}>{g.list.length}</Badge>
+                </div>
+                {g.list.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-muted-foreground">Nessun ordine in questa fascia.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {g.list.map((o) => {
+                      const items = itemsByOrder.get(o.id) ?? []
+                      return (
+                        <button
+                          key={o.id}
+                          type="button"
+                          onClick={() => setInspectOrder(o)}
+                          className="surface-inset flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl p-3 text-left transition-colors hover:border-gold/40"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-mono text-xs font-bold text-gold">{o.order_code}</p>
+                            <p className="truncate text-xs font-medium">{items[0]?.product_name_snapshot ?? "Ordine"}</p>
+                          </div>
+                          <span className="shrink-0 text-[11px] text-muted-foreground">
+                            {o.due_date ? formatRelativeDays(o.due_date) : "Libero"}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </GlassCard>
+            ))
+          })()}
+        </div>
       ) : (
         <>
           {/* Selettore colonna rapido su smartphone (< lg) */}
@@ -618,6 +851,31 @@ export function OrdersView() {
           customerName={(receiptOrder.customer_id ? customerMap.get(receiptOrder.customer_id)?.name : "") ?? ""}
           items={itemsByOrder.get(receiptOrder.id) ?? []}
           onClose={() => setReceiptOrder(null)}
+        />
+      )}
+
+      {inspectOrder && (
+        <OrderInspectorDrawer
+          order={inspectOrder}
+          items={itemsByOrder.get(inspectOrder.id) ?? []}
+          customer={inspectOrder.customer_id ? customerMap.get(inspectOrder.customer_id) ?? null : null}
+          shipment={shipmentsByOrder.get(inspectOrder.id) ?? null}
+          channelLabel={channelLabelMap.get(inspectOrder.channel) ?? inspectOrder.channel}
+          products={products}
+          bomItems={bomItems}
+          materials={materials}
+          settings={settings}
+          onClose={() => setInspectOrder(null)}
+          onSyncWorkbench={(ord, pct) => void syncWorkbench(ord, pct)}
+          onOpenShip={(ord) => {
+            setInspectOrder(null)
+            setShipOrder(ord)
+          }}
+          onOpenReceipt={(ord) => {
+            setInspectOrder(null)
+            setReceiptOrder(ord)
+          }}
+          onToggleFollowup={(ord) => void toggleFollowup(ord)}
         />
       )}
     </div>

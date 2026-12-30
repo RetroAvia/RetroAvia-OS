@@ -6,6 +6,8 @@ import {
   ArrowRight,
   BarChart3,
   Calendar,
+  ChevronLeft,
+  ChevronRight,
   Clapperboard,
   Copy,
   Flame,
@@ -14,6 +16,7 @@ import {
   Plus,
   Search,
   ShieldAlert,
+  Sparkles,
   Trash2,
 } from "lucide-react"
 import dynamic from "next/dynamic"
@@ -31,13 +34,24 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { checkBrandCompliance } from "@/config/retroavia-presets"
+import { buildWeeklyAutoPack } from "@/features/automation/engine/autopilot-engine"
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
 import { FORMAT_LABELS, HOOK_CATEGORY_LABELS, STATUS_LABELS } from "@/features/viral/components/viral-modals"
 import { rankFormats } from "@/features/viral/engine/viral-score"
 import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
-import { useRosContentItems, useRosContentMetrics, useRosHooks } from "@/lib/data/workspace-queries"
-import { formatDate, formatInt } from "@/lib/format"
+import {
+  useRosBomItems,
+  useRosContentItems,
+  useRosContentMetrics,
+  useRosHooks,
+  useRosMaterials,
+  useRosOrderItems,
+  useRosOrders,
+  useRosProducts,
+  useSitePulse,
+} from "@/lib/data/workspace-queries"
+import { formatDate, formatInt, todayIso } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
 import {
   parseChecklist,
@@ -100,6 +114,12 @@ export function ViralView() {
   const itemsQuery = useRosContentItems()
   const metricsQuery = useRosContentMetrics()
   const hooksQuery = useRosHooks()
+  const ordersQ = useRosOrders()
+  const orderItemsQ = useRosOrderItems()
+  const productsQ = useRosProducts()
+  const bomQ = useRosBomItems()
+  const materialsQ = useRosMaterials()
+  const pulseQ = useSitePulse(7)
 
   const items = itemsQuery.data ?? []
   const metrics = metricsQuery.data ?? []
@@ -113,6 +133,78 @@ export function ViralView() {
   const [editHook, setEditHook] = useState<RosHook | null>(null)
   const [search, setSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState<"all" | ContentStatus>("all")
+  const [autoGenerating, setAutoGenerating] = useState(false)
+  const [calMonth, setCalMonth] = useState(() => {
+    const d = new Date()
+    return new Date(d.getFullYear(), d.getMonth(), 1)
+  })
+
+  const handleAutoGenerateWeek = async () => {
+    setAutoGenerating(true)
+    try {
+      const drafts = buildWeeklyAutoPack({
+        contentItems: items,
+        sitePulse: pulseQ.data ?? null,
+        orders: ordersQ.data ?? [],
+        orderItems: orderItemsQ.data ?? [],
+        products: productsQ.data ?? [],
+        bomItems: bomQ.data ?? [],
+        materials: materialsQ.data ?? [],
+      })
+      if (drafts.length === 0) {
+        toast.info("Tutti gli slot (Mar/Gio/Ven) di questa settimana sono già coperti!")
+        return
+      }
+      const supabase = createClient()
+      const { data, error } = await supabase
+        .from("ros_content_items")
+        .insert(
+          drafts.map((d) => ({
+            ...d,
+            script_json: { ...d.script_json },
+            checklist_json: { ...d.checklist_json },
+          })),
+        )
+        .select("id")
+      if (error) throw new Error(error.message)
+      const act = data?.[0]?.id
+        ? await logActivity({
+            entityType: "ros_content_items",
+            entityId: data[0].id,
+            action: "import",
+            summary: `Auto-generati ${drafts.length} slot editoriali settimanali`,
+          })
+        : null
+      notifyWithUndo(`Creati ${drafts.length} slot editoriali sul tema "${drafts[0].theme}"!`, act)
+      invalidateRosKeys(queryClient, ROS_KEYS.viral)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Errore generazione settimana")
+    } finally {
+      setAutoGenerating(false)
+    }
+  }
+
+  const copyMultiPlatformPack = async (item: RosContentItem) => {
+    const script = parseScript(item.script_json)
+    const pack = [
+      `=== INSTAGRAM (@retroavia_) ===`,
+      item.caption.trim() || script.hook_0_3s,
+      item.hashtags.trim(),
+      script.cta ? `Commento pinnato: ${script.cta}` : "",
+      "",
+      `=== TIKTOK (@retroavia8 — RICORDA: ZERO QR VISIBILI!) ===`,
+      (script.hook_0_3s || item.title).trim(),
+      item.hashtags.split(/\s+/).slice(0, 5).join(" "),
+      "",
+      `=== YOUTUBE SHORTS ===`,
+      item.title,
+      (script.cta || "Scopri i dettagli sul sito nel profilo.").trim(),
+    ]
+      .filter(Boolean)
+      .join("\n")
+    await navigator.clipboard.writeText(pack)
+    toast.success("Pack Multi-Piattaforma (IG + TikTok Anti-QR + YT) copiato!")
+  }
 
   const weekSlots = useMemo(() => {
     const dates = getCurrentWeekIsoDates()
@@ -269,6 +361,21 @@ export function ViralView() {
         </TabsList>
 
         <TabsContent value="pipeline" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-mono text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
+              Planner Settimanale (Mar Hero · Gio Carosello · Ven Extra SMM)
+            </p>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="border-gold/30 text-gold hover:bg-gold/12"
+              disabled={autoGenerating}
+              onClick={() => void handleAutoGenerateWeek()}
+            >
+              <Sparkles className="size-3.5" />
+              {autoGenerating ? "Genero..." : "Auto-Genera Settimana"}
+            </Button>
+          </div>
           <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {weekSlots.map((slot) => (
               <GlassCard
@@ -431,6 +538,14 @@ export function ViralView() {
                       <Button variant="brand" size="sm" onClick={() => setMetricForItem(item)}>
                         <BarChart3 className="size-3.5" /> Insights
                       </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => void copyMultiPlatformPack(item)}
+                        title="Copia Pack IG + TikTok (Anti-QR) + YT Shorts"
+                      >
+                        <Copy className="size-3.5 text-gold" />
+                      </Button>
                       <Button variant="ghost" size="icon-sm" onClick={() => removeItem(item)} title="Sposta nel cestino">
                         <Trash2 className="size-3.5 text-crimson" />
                       </Button>
@@ -487,15 +602,119 @@ export function ViralView() {
           )}
         </TabsContent>
 
-        <TabsContent value="calendar" className="space-y-3">
+        <TabsContent value="calendar" className="space-y-4">
           <GlassCard className="surface-inset p-4 text-xs text-muted-foreground">
             Cadenza ufficiale RetroAvia: <strong className="text-gold">Martedì = Reel Hero (20–30s)</strong> ·{" "}
             <strong className="text-foreground">Giovedì = Carosello 4:5 (stesso tema)</strong> ·{" "}
-            <strong className="text-cyan">Venerdì = 3° Extra SMM (8–15s off-desk)</strong> + 4° Extra opzionale. Zero repost.
+            <strong className="text-cyan">Venerdì = 3° Extra SMM (8–15s off-desk)</strong> + 4° Extra opzionale. Clicca su un giorno per creare o modificare.
           </GlassCard>
+
+          <GlassCard className="space-y-3 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <Button
+                variant="outline"
+                size="icon-sm"
+                aria-label="Mese precedente"
+                onClick={() => setCalMonth((m) => new Date(m.getFullYear(), m.getMonth() - 1, 1))}
+              >
+                <ChevronLeft className="size-4" />
+              </Button>
+              <h3 className="font-display text-base font-bold capitalize">
+                {new Intl.DateTimeFormat("it-IT", { month: "long", year: "numeric" }).format(calMonth)}
+              </h3>
+              <Button
+                variant="outline"
+                size="icon-sm"
+                aria-label="Mese successivo"
+                onClick={() => setCalMonth((m) => new Date(m.getFullYear(), m.getMonth() + 1, 1))}
+              >
+                <ChevronRight className="size-4" />
+              </Button>
+            </div>
+
+            {(() => {
+              const year = calMonth.getFullYear()
+              const month = calMonth.getMonth()
+              const firstWeekday = (new Date(year, month, 1).getDay() + 6) % 7 // Mon=0..Sun=6
+              const daysInMonth = new Date(year, month + 1, 0).getDate()
+              const todayStr = todayIso()
+              const cells: Array<{ day: number | null; iso: string }> = []
+              for (let i = 0; i < firstWeekday; i++) cells.push({ day: null, iso: `pad-${i}` })
+              for (let d = 1; d <= daysInMonth; d++) {
+                cells.push({
+                  day: d,
+                  iso: `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
+                })
+              }
+              return (
+                <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
+                  {["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"].map((lbl) => (
+                    <div key={lbl} className="pb-1 text-center font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                      {lbl}
+                    </div>
+                  ))}
+                  {cells.map((cell) => {
+                    if (cell.day === null) return <div key={cell.iso} className="min-h-[58px] rounded-xl bg-secondary/20" />
+                    const dayItems = calendarItems.filter((c) => c.scheduled_for === cell.iso)
+                    const isToday = cell.iso === todayStr
+                    const wd = new Date(`${cell.iso}T12:00:00`).getDay()
+                    const defaultFmt: ContentFormat = wd === 4 ? "carousel" : wd === 5 ? "reel_flash" : "reel_hero"
+                    return (
+                      <div
+                        key={cell.iso}
+                        className={`min-h-[68px] space-y-1 rounded-xl border p-1.5 transition-colors sm:min-h-[82px] ${
+                          isToday ? "border-gold/60 bg-gold/10" : "border-border/60 bg-secondary/25 hover:border-gold/30"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className={`font-mono text-[10px] font-semibold ${isToday ? "text-gold" : "text-muted-foreground"}`}>
+                            {cell.day}
+                          </span>
+                          <button
+                            type="button"
+                            title="Aggiungi contenuto in questa data"
+                            onClick={() => {
+                              setEditItem(null)
+                              setPrefillSlot({ format: defaultFmt, scheduledFor: cell.iso })
+                              setContentDialog(true)
+                            }}
+                            className="grid size-4 cursor-pointer place-items-center rounded text-muted-foreground hover:bg-gold/20 hover:text-gold"
+                          >
+                            <Plus className="size-3" />
+                          </button>
+                        </div>
+                        {dayItems.map((ci) => (
+                          <button
+                            key={ci.id}
+                            type="button"
+                            onClick={() => {
+                              setPrefillSlot(null)
+                              setEditItem(ci)
+                              setContentDialog(true)
+                            }}
+                            className={`block w-full cursor-pointer truncate rounded-md px-1.5 py-0.5 text-left text-[9px] font-medium transition-opacity hover:opacity-85 ${
+                              ci.format === "reel_hero"
+                                ? "bg-gold/20 text-gold"
+                                : ci.format === "carousel"
+                                  ? "bg-crimson/20 text-crimson"
+                                  : "bg-cyan/20 text-cyan"
+                            }`}
+                            title={ci.title}
+                          >
+                            {ci.title}
+                          </button>
+                        ))}
+                      </div>
+                    )
+                  })}
+                </div>
+              )
+            })()}
+          </GlassCard>
+
           <div className="grid gap-2.5">
             {calendarItems.length === 0 ? (
-              <EmptyState icon={Calendar} title="Nessun post programmato" description="Imposta una data nei contenuti per popolare il calendario editoriale." />
+              <EmptyState icon={Calendar} title="Nessun post programmato" description="Imposta una data nei contenuti o clicca + su un giorno del calendario." />
             ) : (
               calendarItems.map((c) => (
                 <GlassCard key={c.id} className="flex items-center justify-between gap-3 p-3.5">

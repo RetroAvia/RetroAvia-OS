@@ -1,7 +1,7 @@
 "use client"
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { History, RotateCcw, Trash2, Undo2 } from "lucide-react"
+import { History, RotateCcw, Search, Trash2, Undo2 } from "lucide-react"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 
@@ -12,6 +12,7 @@ import { LoadingSkeleton } from "@/components/shared/loading-skeleton"
 import { PageHeader } from "@/components/shared/page-header"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   emptyTrash,
@@ -41,6 +42,9 @@ export function TrashView() {
   const [confirmDelete, setConfirmDelete] = useState<TrashItem | null>(null)
   const [confirmEmpty, setConfirmEmpty] = useState(false)
   const [tableFilter, setTableFilter] = useState<"all" | SoftDeletableTable>("all")
+  const [trashSearch, setTrashSearch] = useState("")
+  const [historySearch, setHistorySearch] = useState("")
+  const [historyActionFilter, setHistoryActionFilter] = useState<string>("all")
 
   const trashQuery = useQuery({
     queryKey: ["ros", "trash"],
@@ -104,10 +108,23 @@ export function TrashView() {
     return Array.from(counts.entries())
   }, [trash])
 
-  const filteredTrash = useMemo(
-    () => (tableFilter === "all" ? trash : trash.filter((i) => i.table === tableFilter)),
-    [trash, tableFilter],
-  )
+  const filteredTrash = useMemo(() => {
+    const q = trashSearch.trim().toLowerCase()
+    return trash.filter((i) => {
+      if (tableFilter !== "all" && i.table !== tableFilter) return false
+      if (!q) return true
+      return `${i.label} ${i.meta} ${ENTITY_LABELS[i.table]}`.toLowerCase().includes(q)
+    })
+  }, [trash, tableFilter, trashSearch])
+
+  const filteredLogs = useMemo(() => {
+    const q = historySearch.trim().toLowerCase()
+    return logs.filter((entry) => {
+      if (historyActionFilter !== "all" && entry.action !== historyActionFilter) return false
+      if (!q) return true
+      return `${entry.summary} ${entry.entity_type} ${entry.action}`.toLowerCase().includes(q)
+    })
+  }, [logs, historySearch, historyActionFilter])
 
   return (
     <div className="space-y-6">
@@ -137,6 +154,17 @@ export function TrashView() {
         </TabsList>
 
         <TabsContent value="trash" className="space-y-3">
+          {trash.length > 0 && (
+            <div className="relative max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
+              <Input
+                value={trashSearch}
+                onChange={(e) => setTrashSearch(e.target.value)}
+                placeholder="Cerca nel cestino..."
+                className="pl-9"
+              />
+            </div>
+          )}
           {presentTables.length > 1 && (
             <div className="flex flex-wrap gap-1.5">
               <button
@@ -203,18 +231,54 @@ export function TrashView() {
           )}
         </TabsContent>
 
-        <TabsContent value="history">
+        <TabsContent value="history" className="space-y-3">
+          {logs.length > 0 && (
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="relative flex-1 sm:max-w-sm">
+                <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
+                <Input
+                  value={historySearch}
+                  onChange={(e) => setHistorySearch(e.target.value)}
+                  placeholder="Cerca nello storico modifiche..."
+                  className="pl-9"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: "all", label: "Tutte" },
+                  { id: "create", label: "Creato" },
+                  { id: "update", label: "Modificato" },
+                  { id: "status_change", label: "Cambio stato" },
+                  { id: "soft_delete", label: "Cestino" },
+                  { id: "restore", label: "Ripristino" },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setHistoryActionFilter(f.id)}
+                    className={`cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      historyActionFilter === f.id
+                        ? "border-gold/45 bg-gold/15 text-gold"
+                        : "border-border bg-secondary/50 text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {logQuery.isLoading ? (
             <LoadingSkeleton rows={5} />
-          ) : logs.length === 0 ? (
+          ) : filteredLogs.length === 0 ? (
             <EmptyState
               icon={History}
-              title="Ancora nessuna attività registrata"
+              title={logs.length === 0 ? "Ancora nessuna attività registrata" : "Nessuna modifica corrisponde al filtro"}
               description="Ogni creazione, modifica, cambio stato o eliminazione comparirà qui con la possibilità di annullare in 1 clic."
             />
           ) : (
             <div className="space-y-2.5">
-              {logs.map((entry) => {
+              {filteredLogs.map((entry) => {
                 const badge = ACTION_BADGE[entry.action] ?? { label: entry.action, variant: "secondary" as const }
                 const entityLabel =
                   entry.entity_type in ENTITY_LABELS
@@ -229,27 +293,39 @@ export function TrashView() {
                     ((entry.action === "update" || entry.action === "status_change") && Boolean(entry.before_data)))
 
                 return (
-                  <GlassCard key={entry.id} className="flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant={badge.variant}>{badge.label}</Badge>
-                        <Badge variant="outline">{entityLabel}</Badge>
-                        {entry.reverted_at && <Badge variant="warn">Annullata</Badge>}
-                        <span className="text-[11px] text-muted-foreground">{formatDateTime(entry.created_at)}</span>
+                  <GlassCard key={entry.id} className="space-y-2 p-4">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant={badge.variant}>{badge.label}</Badge>
+                          <Badge variant="outline">{entityLabel}</Badge>
+                          {entry.reverted_at && <Badge variant="warn">Annullata</Badge>}
+                          <span className="text-[11px] text-muted-foreground">{formatDateTime(entry.created_at)}</span>
+                        </div>
+                        <p className="text-sm text-foreground/95">{entry.summary}</p>
                       </div>
-                      <p className="text-sm text-foreground/95">{entry.summary}</p>
+                      {canUndo && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="shrink-0"
+                          onClick={() => undoMut.mutate(entry)}
+                          disabled={undoMut.isPending}
+                        >
+                          <Undo2 className="size-3.5" />
+                          Annulla
+                        </Button>
+                      )}
                     </div>
-                    {canUndo && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="shrink-0"
-                        onClick={() => undoMut.mutate(entry)}
-                        disabled={undoMut.isPending}
-                      >
-                        <Undo2 className="size-3.5" />
-                        Annulla
-                      </Button>
+                    {entry.before_data && (
+                      <details className="surface-inset rounded-lg px-2.5 py-1.5 text-[11px]">
+                        <summary className="cursor-pointer font-mono text-[10px] uppercase tracking-wider text-muted-foreground hover:text-gold">
+                          Snapshot precedente (undo)
+                        </summary>
+                        <pre className="mt-1.5 overflow-x-auto font-mono text-[10px] text-muted-foreground">
+                          {JSON.stringify(entry.before_data, null, 2)}
+                        </pre>
+                      </details>
                     )}
                   </GlassCard>
                 )

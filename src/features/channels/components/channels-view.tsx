@@ -1,7 +1,7 @@
 "use client"
 
 import { useQueryClient } from "@tanstack/react-query"
-import { AlertTriangle, CheckCircle2, Copy, ExternalLink, MessageSquare, Pencil, Plus, Search, Store, Trash2, Users } from "lucide-react"
+import { AlertTriangle, CheckCircle2, Copy, Crown, ExternalLink, MessageSquare, Pencil, Plus, Search, ShieldCheck, Store, Trash2, Users } from "lucide-react"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 
@@ -19,6 +19,7 @@ import { NativeSelect } from "@/components/ui/native-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { checkBrandCompliance } from "@/config/retroavia-presets"
+import { computeCustomerIntelligence, type CustomerTier } from "@/features/automation/engine/autopilot-engine"
 import { computeProductUnitCost, computeTargetPriceForNetMargin } from "@/features/inventory/engine/bom"
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
@@ -31,9 +32,10 @@ import {
   useRosOrders,
   useRosProducts,
   useRosSettings,
+  useRosShipments,
   useRosTemplates,
 } from "@/lib/data/workspace-queries"
-import { centsToInput, formatEur, parseEurToCents } from "@/lib/format"
+import { centsToInput, formatDate, formatEur, parseEurToCents } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
 import { safeExternalUrl } from "@/lib/utils"
 import { parseChannels, type ChannelConfig, type RosCustomer, type RosTemplate, type TemplateKind } from "@/types/domain"
@@ -50,6 +52,7 @@ export function ChannelsView() {
   const bomQ = useRosBomItems()
   const materialsQ = useRosMaterials()
   const templatesQ = useRosTemplates()
+  const shipmentsQ = useRosShipments()
 
   const settings = settingsQ.data ?? {
     electricity_cost_per_kwh_cents: 28,
@@ -66,12 +69,14 @@ export function ChannelsView() {
   const bomItems = bomQ.data ?? []
   const materials = materialsQ.data ?? []
   const templates = templatesQ.data ?? []
+  const shipments = shipmentsQ.data ?? []
 
   const [tplOpen, setTplOpen] = useState(false)
   const [editTpl, setEditTpl] = useState<RosTemplate | null>(null)
   const [custOpen, setCustOpen] = useState(false)
   const [editCust, setEditCust] = useState<RosCustomer | null>(null)
   const [custSearch, setCustSearch] = useState("")
+  const [tierFilter, setTierFilter] = useState<"all" | CustomerTier>("all")
   const [selectedChannelId, setSelectedChannelId] = useState("ebay")
   const [calcProductId, setCalcProductId] = useState("")
   const [targetNet, setTargetNet] = useState("20,00")
@@ -79,6 +84,14 @@ export function ChannelsView() {
   const [varName, setVarName] = useState("Marco")
   const [varProd, setVarProd] = useState("Casio F-91W Custom")
   const [varPrice, setVarPrice] = useState("39,90")
+  const [varCode, setVarCode] = useState("")
+  const [varTracking, setVarTracking] = useState("")
+  const [varCarrier, setVarCarrier] = useState("")
+
+  const customerIntel = useMemo(
+    () => computeCustomerIntelligence(customers, orders, orderItems),
+    [customers, orders, orderItems],
+  )
 
   const channelStats = useMemo(() => {
     return channels.map((ch) => {
@@ -97,9 +110,13 @@ export function ChannelsView() {
 
   const filteredCustomers = useMemo(() => {
     const q = custSearch.trim().toLowerCase()
-    if (!q) return customers
-    return customers.filter((c) => `${c.name} ${c.handle} ${c.contact_info} ${c.preferences} ${c.channel}`.toLowerCase().includes(q))
-  }, [customers, custSearch])
+    return customerIntel.filter((ci) => {
+      if (tierFilter !== "all" && ci.tier !== tierFilter) return false
+      if (!q) return true
+      const c = ci.customer
+      return `${c.name} ${c.handle} ${c.contact_info} ${c.preferences} ${c.channel} ${ci.themes.join(" ")}`.toLowerCase().includes(q)
+    })
+  }, [customerIntel, custSearch, tierFilter])
 
   const followupTemplate = useMemo(
     () =>
@@ -115,6 +132,9 @@ export function ChannelsView() {
       .replaceAll("{nome}", nameOverride || varName || "ciao")
       .replaceAll("{prodotto}", prodOverride || varProd || "Casio Custom")
       .replaceAll("{prezzo}", p.includes("€") ? p : `${p} €`)
+      .replaceAll("{codice}", varCode || "")
+      .replaceAll("{tracking}", varTracking || "")
+      .replaceAll("{corriere}", varCarrier || "")
   }
 
   const copyFollowupDm = async (orderId: string, customerName: string) => {
@@ -282,23 +302,54 @@ export function ChannelsView() {
         </TabsContent>
 
         <TabsContent value="templates" className="space-y-4">
-          <GlassCard className="grid gap-3 p-4 sm:grid-cols-3">
-            <div className="space-y-1">
-              <Label>Nome persona</Label>
-              <Input value={varName} onChange={(e) => setVarName(e.target.value)} />
-            </div>
-            <div className="space-y-1">
-              <Label>Prodotto</Label>
-              <Input value={varProd} onChange={(e) => setVarProd(e.target.value)} list="ros-prod-list" />
-              <datalist id="ros-prod-list">
-                {products.map((p) => (
-                  <option key={p.id} value={p.name} />
-                ))}
-              </datalist>
-            </div>
-            <div className="space-y-1">
-              <Label>Prezzo</Label>
-              <Input value={varPrice} onChange={(e) => setVarPrice(e.target.value)} />
+          <GlassCard className="space-y-3 p-4">
+            {orders.length > 0 && (
+              <div className="space-y-1">
+                <Label>Carica variabili da un Ordine reale (1-clic)</Label>
+                <NativeSelect
+                  value=""
+                  onChange={(e) => {
+                    const ord = orders.find((o) => o.id === e.target.value)
+                    if (!ord) return
+                    const cust = ord.customer_id ? customers.find((c) => c.id === ord.customer_id) : null
+                    const firstItem = orderItems.find((i) => i.order_id === ord.id)
+                    const ship = shipments.find((s) => s.order_id === ord.id)
+                    setVarName(cust?.name ?? "")
+                    setVarProd(firstItem?.product_name_snapshot ?? "Casio Custom")
+                    setVarPrice(centsToInput(ord.subtotal_cents))
+                    setVarCode(ord.order_code)
+                    setVarTracking(ship?.tracking_code ?? "")
+                    setVarCarrier(ship?.carrier ?? "")
+                    toast.success(`Variabili caricate da ${ord.order_code}!`)
+                  }}
+                >
+                  <option value="">Seleziona ordine per autocompilare...</option>
+                  {orders.slice(0, 25).map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.order_code} · {formatEur(o.subtotal_cents)}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1">
+                <Label>Nome persona</Label>
+                <Input value={varName} onChange={(e) => setVarName(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label>Prodotto</Label>
+                <Input value={varProd} onChange={(e) => setVarProd(e.target.value)} list="ros-prod-list" />
+                <datalist id="ros-prod-list">
+                  {products.map((p) => (
+                    <option key={p.id} value={p.name} />
+                  ))}
+                </datalist>
+              </div>
+              <div className="space-y-1">
+                <Label>Prezzo</Label>
+                <Input value={varPrice} onChange={(e) => setVarPrice(e.target.value)} />
+              </div>
             </div>
           </GlassCard>
 
@@ -313,9 +364,14 @@ export function ChannelsView() {
                   <GlassCard key={t.id} className="space-y-3 p-4">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <Badge variant={t.kind === "dm" ? "cyan" : "gold"}>{t.kind === "dm" ? "Messaggio DM" : "Annuncio"}</Badge>
                           <Badge variant="outline">{channelLabelMap.get(t.channel) ?? t.channel}</Badge>
+                          {warnings.length === 0 && (
+                            <Badge variant="emerald">
+                              <ShieldCheck className="size-3" /> OK
+                            </Badge>
+                          )}
                         </div>
                         <h3 className="mt-1 font-display text-sm font-semibold">{t.title}</h3>
                       </div>
@@ -388,14 +444,38 @@ export function ChannelsView() {
           )}
 
           {customers.length > 0 && (
-            <div className="relative max-w-sm">
-              <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
-              <Input
-                value={custSearch}
-                onChange={(e) => setCustSearch(e.target.value)}
-                placeholder="Cerca nome, @handle, recapito, tema..."
-                className="pl-9"
-              />
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="relative flex-1 sm:max-w-sm">
+                <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
+                <Input
+                  value={custSearch}
+                  onChange={(e) => setCustSearch(e.target.value)}
+                  placeholder="Cerca nome, @handle, recapito, tema..."
+                  className="pl-9"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {([
+                  { id: "all", label: "Tutti" },
+                  { id: "vip", label: "VIP" },
+                  { id: "repeat", label: "Ricorrenti" },
+                  { id: "new", label: "Nuovi" },
+                  { id: "lead", label: "Lead" },
+                ] as const).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setTierFilter(t.id)}
+                    className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                      tierFilter === t.id
+                        ? "border-gold/45 bg-gold/15 text-gold"
+                        : "border-border bg-secondary/50 text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -406,48 +486,79 @@ export function ChannelsView() {
               description={
                 customers.length === 0
                   ? "Le persone vengono aggiunte da sole quando registri un ordine oppure puoi aggiungerle qui."
-                  : "Prova a cambiare la parola cercata."
+                  : "Prova a cambiare la parola cercata o il filtro fascia."
               }
             />
           ) : (
             <div className="grid gap-3 md:grid-cols-2">
-              {filteredCustomers.map((c) => {
-                const cOrders = orders.filter((o) => o.customer_id === c.id && o.status !== "cancelled")
-                const spent = cOrders.reduce((a, o) => a + Number(o.subtotal_cents), 0)
+              {filteredCustomers.map((ci) => {
+                const c = ci.customer
+                const tierBadge =
+                  ci.tier === "vip"
+                    ? { label: "VIP", variant: "gold" as const }
+                    : ci.tier === "repeat"
+                      ? { label: "Ricorrente", variant: "cyan" as const }
+                      : ci.tier === "new"
+                        ? { label: "Nuovo", variant: "emerald" as const }
+                        : { label: "Lead", variant: "outline" as const }
                 return (
-                  <GlassCard key={c.id} className="flex items-center justify-between gap-3 p-4">
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="truncate font-medium">{c.name}</p>
-                        {cOrders.length >= 2 && <Badge variant="gold">Torna spesso</Badge>}
-                        <Badge variant="outline">{channelLabelMap.get(c.channel) ?? c.channel}</Badge>
+                  <GlassCard key={c.id} className="space-y-2.5 p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="truncate font-medium">{c.name}</p>
+                          <Badge variant={tierBadge.variant}>
+                            {ci.tier === "vip" && <Crown className="size-3" />}
+                            {tierBadge.label}
+                          </Badge>
+                          <Badge variant="outline">{channelLabelMap.get(c.channel) ?? c.channel}</Badge>
+                        </div>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {c.handle || c.contact_info || "Nessun recapito"}
+                          {ci.lastOrderAt ? ` · Ultimo: ${formatDate(ci.lastOrderAt)}` : ""}
+                        </p>
+                        {ci.themes.length > 0 && (
+                          <p className="truncate text-[11px] text-cyan">Temi: {ci.themes.join(", ")}</p>
+                        )}
+                        {c.notes && <p className="truncate text-[11px] text-muted-foreground/80">{c.notes}</p>}
                       </div>
-                      <p className="truncate text-xs text-muted-foreground">
-                        {c.handle || c.contact_info || "Nessun recapito"}
-                        {c.preferences ? ` · Ama: ${c.preferences}` : ""}
-                      </p>
-                      {c.notes && <p className="truncate text-[11px] text-muted-foreground/80">{c.notes}</p>}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <div className="text-right">
-                        <p className="font-mono text-sm font-bold text-gold tabular-nums">{formatEur(spent)}</p>
-                        <p className="text-[11px] text-muted-foreground">{cOrders.length} ordini</p>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="text-right">
+                          <p className="font-mono text-sm font-bold text-gold tabular-nums">{formatEur(ci.totalSpentCents)}</p>
+                          <p className="text-[11px] text-muted-foreground">{ci.ordersCount} ordini</p>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => {
+                            setEditCust(c)
+                            setCustOpen(true)
+                          }}
+                          title="Modifica"
+                        >
+                          <Pencil className="size-3.5" />
+                        </Button>
+                        <Button variant="ghost" size="icon-sm" onClick={() => removeCustomer(c)} title="Sposta nel cestino">
+                          <Trash2 className="size-3.5 text-crimson" />
+                        </Button>
                       </div>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={() => {
-                          setEditCust(c)
-                          setCustOpen(true)
-                        }}
-                        title="Modifica"
-                      >
-                        <Pencil className="size-3.5" />
-                      </Button>
-                      <Button variant="ghost" size="icon-sm" onClick={() => removeCustomer(c)} title="Sposta nel cestino">
-                        <Trash2 className="size-3.5 text-crimson" />
-                      </Button>
                     </div>
+                    {ci.orders.length > 0 && (
+                      <details className="surface-inset rounded-xl px-3 py-2 text-[11px]">
+                        <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
+                          Storico ordini ({ci.orders.length})
+                        </summary>
+                        <div className="mt-1.5 space-y-1">
+                          {ci.orders.slice(0, 5).map((ord) => (
+                            <div key={ord.id} className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-gold">{ord.order_code}</span>
+                              <span className="text-muted-foreground">{formatDate(ord.created_at)}</span>
+                              <span className="font-mono font-semibold tabular-nums">{formatEur(ord.subtotal_cents)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
                   </GlassCard>
                 )
               })}

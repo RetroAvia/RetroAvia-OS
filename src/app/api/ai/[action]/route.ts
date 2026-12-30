@@ -98,6 +98,15 @@ export async function POST(
     case "parse-insights":
       prompt = `Estrai le metriche numeriche dal seguente testo incollato da Insights ${platform}:\n${ctxText}\n\nRestituisci SOLO un JSON valido con le chiavi: views, avg_watch_sec, duration_sec, hook_3s_pct, likes, comments, saves, shares, dm_received, orders_generated (numeri, 0 se mancanti).`
       break
+    case "smart-dm":
+      prompt = `Richiesta del cliente: ${topic}\nContesto/dettagli ordine o prodotto: ${ctxText}\nCanale: ${platform}\n\nScrivi una risposta DM cordiale, naturale e concisa (max 5 righe, tono hobbista serio da banco, zero linguaggio aziendale/fatture/P.IVA e zero marketplace non approvati). Chiudi con una domanda semplice per far procedere la conversazione.`
+      break
+    case "product-listing":
+      prompt = `Prodotto: ${topic}\nDettagli/prezzo/stato: ${ctxText}\nCanale: ${platform}\n\nScrivi un annuncio pulito e convincente per ${platform} evidenziando la qualità del lavoro e (se Casio) il Kit 4 Accessori (Box Sleeve 3 lati, Collector Card, Stand in cartone, Hang Tag tecnico). Zero riferimenti universitari/CAD, zero "venduto", solo canali approvati.`
+      break
+    case "finance-audit":
+      prompt = `Dati finanziari e operativi reali di RetroAvia OS:\n${ctxText}\n\nDammi un audit finanziario "Capo Supremo" in 6 punti brevi: (1) salute cassa e margini, (2) prodotto/canale su cui puntare, (3) spreco o collo di bottiglia da tagliare, (4) allocazione consigliata dei 3 salvadanai, (5) stato prudenziale Zero P.IVA/DAC7, (6) prossima mossa concreta della settimana.`
+      break
     default:
       return NextResponse.json({ error: `Azione AI non supportata: ${action}` }, { status: 400 })
   }

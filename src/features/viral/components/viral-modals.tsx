@@ -1,6 +1,6 @@
 "use client"
 
-import { AlertTriangle, Copy } from "lucide-react"
+import { AlertTriangle, Copy, Sparkles } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
 
@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { checkBrandCompliance } from "@/config/retroavia-presets"
+import { parseRawInsightsText } from "@/features/automation/engine/autopilot-engine"
 import { logActivity } from "@/features/safety/api/safety-api"
 import { computeViralScore } from "@/features/viral/engine/viral-score"
 import { createClient } from "@/lib/supabase/client"
@@ -340,7 +341,31 @@ export function MetricModal({ item, onClose, onSaved }: { item: RosContentItem; 
   const [orders, setOrders] = useState("0")
   const [whatWorked, setWhatWorked] = useState("")
   const [whatToImprove, setWhatToImprove] = useState("")
+  const [smartPaste, setSmartPaste] = useState("")
   const [busy, setBusy] = useState(false)
+
+  const handleInstantParse = () => {
+    if (!smartPaste.trim()) {
+      toast.info("Incolla prima il testo copiato da Insights.")
+      return
+    }
+    const { parsed, matchedFields } = parseRawInsightsText(smartPaste)
+    if (matchedFields === 0) {
+      toast.error("Nessun numero riconosciuto. Prova formato es. 'Views 1.450, Like 98, Save 24, Share 12'.")
+      return
+    }
+    if (parsed.views > 0) setViews(String(parsed.views))
+    if (parsed.duration_sec > 0) setDuration(String(parsed.duration_sec))
+    if (parsed.avg_watch_sec > 0) setAvgWatch(String(parsed.avg_watch_sec))
+    if (parsed.hook_3s_pct > 0) setHookPct(String(parsed.hook_3s_pct))
+    if (parsed.likes > 0) setLikes(String(parsed.likes))
+    if (parsed.comments > 0) setComments(String(parsed.comments))
+    if (parsed.saves > 0) setSaves(String(parsed.saves))
+    if (parsed.shares > 0) setShares(String(parsed.shares))
+    if (parsed.dm_received > 0) setDms(String(parsed.dm_received))
+    if (parsed.orders_generated > 0) setOrders(String(parsed.orders_generated))
+    toast.success(`Estratti ${matchedFields} campi istantaneamente (0 chiamate API)!`)
+  }
 
   const previewScore = computeViralScore({
     views: Number(views) || 0,
@@ -400,6 +425,24 @@ export function MetricModal({ item, onClose, onSaved }: { item: RosContentItem; 
             }
           }}
         >
+          <details className="surface-inset rounded-xl p-3 text-xs">
+            <summary className="flex cursor-pointer items-center gap-1.5 font-semibold text-gold">
+              <Sparkles className="size-3.5" /> Incolla Smart da Insights (estrazione istantanea)
+            </summary>
+            <div className="mt-2 space-y-2">
+              <Textarea
+                rows={2}
+                value={smartPaste}
+                onChange={(e) => setSmartPaste(e.target.value)}
+                placeholder="Es. Views 2.4k · Watch time 0:19 · Hook 68% · Like 140 · Save 38 · Share 22 · Commenti 11"
+                className="font-mono text-[11px]"
+              />
+              <Button type="button" variant="secondary" size="sm" onClick={handleInstantParse}>
+                <Sparkles className="size-3.5 text-gold" /> Estrai Numeri (0 API)
+              </Button>
+            </div>
+          </details>
+
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <Label>Piattaforma</Label>

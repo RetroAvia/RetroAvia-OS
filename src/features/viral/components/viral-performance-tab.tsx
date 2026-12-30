@@ -1,11 +1,14 @@
 "use client"
 
-import { BarChart3, Trash2 } from "lucide-react"
+import { BarChart3, SlidersHorizontal, Trash2 } from "lucide-react"
+import { useState } from "react"
 
 import { EmptyState } from "@/components/shared/empty-state"
 import { GlassCard } from "@/components/shared/glass-card"
+import { RadialGauge } from "@/components/shared/radial-gauge"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { diagnoseVideoMetric, type FormatPerformanceRow } from "@/features/viral/engine/viral-score"
+import { computeViralScore, diagnoseVideoMetric, type FormatPerformanceRow } from "@/features/viral/engine/viral-score"
 import { formatInt } from "@/lib/format"
 import type { ContentFormat, RosContentItem, RosContentMetric } from "@/types/domain"
 
@@ -50,8 +53,78 @@ export function ViralPerformanceTab({
   items: RosContentItem[]
   onRemoveMetric: (id: string) => void
 }) {
+  const [simHook, setSimHook] = useState(65)
+  const [simWatch, setSimWatch] = useState(70)
+  const [simShare, setSimShare] = useState(1.5)
+  const [simSave, setSimSave] = useState(2.2)
+
+  const simScore = computeViralScore({
+    views: 1000,
+    duration_sec: 30,
+    avg_watch_sec: (simWatch / 100) * 30,
+    hook_3s_pct: simHook,
+    likes: 80,
+    comments: 12,
+    saves: Math.round((simSave / 100) * 1000),
+    shares: Math.round((simShare / 100) * 1000),
+    dm_received: 2,
+    orders_generated: 0,
+  })
+  const simTier = simScore >= 78 ? "Virale" : simScore >= 58 ? "Forte" : simScore >= 38 ? "Medio" : "Debole"
+
   return (
     <div className="space-y-4">
+      <GlassCard className="ra-hero-sheen space-y-4 border-cyan/25 p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <SlidersHorizontal className="size-4 text-cyan" />
+            Simulatore &ldquo;What-If&rdquo; Viral Score
+          </div>
+          <Badge variant={simScore >= 78 ? "emerald" : simScore >= 58 ? "gold" : "crimson"}>
+            Fascia: {simTier}
+          </Badge>
+        </div>
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+          <RadialGauge
+            value={simScore}
+            size={92}
+            strokeWidth={8}
+            label="Viral Score simulato"
+            sublabel={simTier}
+            tone={simScore >= 78 ? "emerald" : simScore >= 58 ? "gold" : "crimson"}
+          />
+          <div className="grid flex-1 gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-xs">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Hook 3s %</span>
+                <span className="font-mono font-semibold text-gold tabular-nums">{simHook}%</span>
+              </div>
+              <input type="range" min={10} max={95} value={simHook} onChange={(e) => setSimHook(Number(e.target.value))} className="h-2 w-full cursor-pointer accent-[#f2bc52]" />
+            </label>
+            <label className="space-y-1 text-xs">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Ritenzione media %</span>
+                <span className="font-mono font-semibold text-cyan tabular-nums">{simWatch}%</span>
+              </div>
+              <input type="range" min={15} max={110} value={simWatch} onChange={(e) => setSimWatch(Number(e.target.value))} className="h-2 w-full cursor-pointer accent-[#22d3ee]" />
+            </label>
+            <label className="space-y-1 text-xs">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Tasso Condivisioni %</span>
+                <span className="font-mono font-semibold text-emerald tabular-nums">{simShare.toFixed(1)}%</span>
+              </div>
+              <input type="range" min={0} max={5} step={0.1} value={simShare} onChange={(e) => setSimShare(Number(e.target.value))} className="h-2 w-full cursor-pointer accent-[#34d399]" />
+            </label>
+            <label className="space-y-1 text-xs">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Tasso Salvataggi %</span>
+                <span className="font-mono font-semibold text-gold tabular-nums">{simSave.toFixed(1)}%</span>
+              </div>
+              <input type="range" min={0} max={6} step={0.1} value={simSave} onChange={(e) => setSimSave(Number(e.target.value))} className="h-2 w-full cursor-pointer accent-[#f2bc52]" />
+            </label>
+          </div>
+        </div>
+      </GlassCard>
       {formatRanking.length > 0 && (
         <div className="grid gap-3 sm:grid-cols-3">
           {formatRanking.map((r) => (

@@ -1,6 +1,6 @@
 "use client"
 
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react"
+import { PanelLeftClose, PanelLeftOpen, Zap } from "lucide-react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useEffect, useMemo } from "react"
@@ -9,12 +9,27 @@ import { BrandLogo } from "@/components/layout/brand-logo"
 import { useSessionUser } from "@/components/layout/session-user-context"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { isActivePath, NAV_GROUPS, SYSTEM_ITEMS } from "@/config/nav"
+import { useAutopilot } from "@/features/automation/hooks/use-autopilot"
 import { computeLowStockMaterials } from "@/features/inventory/engine/bom"
 import { isShipmentDelayed } from "@/features/shipments/engine/carriers"
 import { useRosMaterials, useRosOrders, useRosShipments } from "@/lib/data/workspace-queries"
 import { todayIso } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { useUiStore } from "@/stores/ui-store"
+
+const CHORD_HINTS: Record<string, string> = {
+  "/dashboard": "G D",
+  "/site-pulse": "G P",
+  "/viral": "G V",
+  "/ai-studio": "G A",
+  "/orders": "G O",
+  "/shipments": "G S",
+  "/inventory": "G I",
+  "/finance": "G F",
+  "/channels": "G C",
+  "/trash": "G T",
+  "/settings": "G ,",
+}
 
 const SIDEBAR_STORAGE_KEY = "ros_sidebar_collapsed"
 
@@ -67,6 +82,8 @@ export function Sidebar() {
   const collapsed = useUiStore((s) => s.sidebarCollapsed)
   const toggleSidebar = useUiStore((s) => s.toggleSidebar)
   const setSidebarCollapsed = useUiStore((s) => s.setSidebarCollapsed)
+  const setAutopilotDrawerOpen = useUiStore((s) => s.setAutopilotDrawerOpen)
+  const { health } = useAutopilot()
   const badges = useNavBadges()
 
   useEffect(() => {
@@ -142,6 +159,11 @@ export function Sidebar() {
         <TooltipTrigger asChild>{linkEl}</TooltipTrigger>
         <TooltipContent side="right" className="flex items-center gap-2">
           <span>{item.label}</span>
+          {CHORD_HINTS[item.href] && (
+            <span className="rounded border border-border px-1 font-mono text-[9px] text-muted-foreground">
+              {CHORD_HINTS[item.href]}
+            </span>
+          )}
           {badge && (
             <span className={cn("rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none", BADGE_CLASS[badge.tone])}>
               {badge.count}
@@ -190,8 +212,47 @@ export function Sidebar() {
       <div className="space-y-1 border-t border-sidebar-border px-3 py-3">
         {SYSTEM_ITEMS.map((item) => renderNavLink(item, true))}
 
+        {!collapsed ? (
+          <button
+            type="button"
+            onClick={() => setAutopilotDrawerOpen(true)}
+            className="surface-inset mt-2 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition-colors hover:border-gold/40"
+          >
+            <span className="flex items-center gap-1.5 text-[11px] font-medium text-foreground">
+              <Zap className="size-3.5 text-gold" />
+              Salute OS
+            </span>
+            <span
+              className={cn(
+                "rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums",
+                health.overall >= 80
+                  ? "border-emerald/35 bg-emerald/15 text-emerald"
+                  : health.overall >= 55
+                    ? "border-gold/35 bg-gold/15 text-gold"
+                    : "border-crimson/35 bg-crimson/15 text-crimson",
+              )}
+            >
+              {health.overall}/100
+            </span>
+          </button>
+        ) : (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={() => setAutopilotDrawerOpen(true)}
+                aria-label={`Salute OS ${health.overall} su 100`}
+                className="surface-inset mt-2 flex h-8 w-full cursor-pointer items-center justify-center rounded-xl font-mono text-[10px] font-bold text-gold hover:border-gold/40"
+              >
+                {health.overall}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right">Salute OS: {health.overall}/100 (Grado {health.grade})</TooltipContent>
+          </Tooltip>
+        )}
+
         {!collapsed && (
-          <div className="surface-inset mt-2 flex items-center gap-2.5 rounded-xl p-2">
+          <div className="surface-inset mt-1.5 flex items-center gap-2.5 rounded-xl p-2">
             <span className="brand-gradient grid size-7 shrink-0 place-items-center rounded-lg text-[10px] font-bold text-[#16100a]">
               {initials}
             </span>

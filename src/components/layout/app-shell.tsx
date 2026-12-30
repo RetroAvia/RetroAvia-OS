@@ -1,11 +1,13 @@
 "use client"
 
 import dynamic from "next/dynamic"
+import { useEffect } from "react"
 
 import { SessionUserProvider, type SessionUser } from "@/components/layout/session-user-context"
 import { Sidebar } from "@/components/layout/sidebar"
 import { MobileNav, Topbar } from "@/components/layout/topbar"
 import { cn } from "@/lib/utils"
+import { useAutopilotStore } from "@/stores/autopilot-store"
 import { useUiStore } from "@/stores/ui-store"
 
 const CommandPalette = dynamic(
@@ -13,8 +15,23 @@ const CommandPalette = dynamic(
   { ssr: false },
 )
 
+const AutopilotDrawer = dynamic(
+  () => import("@/components/layout/autopilot-drawer").then((m) => m.AutopilotDrawer),
+  { ssr: false },
+)
+
+const KeyboardShortcuts = dynamic(
+  () => import("@/components/layout/keyboard-shortcuts").then((m) => m.KeyboardShortcuts),
+  { ssr: false },
+)
+
 export function AppShell({ user, children }: { user: SessionUser; children: React.ReactNode }) {
   const collapsed = useUiStore((s) => s.sidebarCollapsed)
+  const hydrateAutopilot = useAutopilotStore((s) => s.hydrate)
+
+  useEffect(() => {
+    hydrateAutopilot()
+  }, [hydrateAutopilot])
 
   return (
     <SessionUserProvider user={user}>
@@ -31,6 +48,8 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
         </div>
         <MobileNav />
         <CommandPalette />
+        <AutopilotDrawer />
+        <KeyboardShortcuts />
       </div>
     </SessionUserProvider>
   )

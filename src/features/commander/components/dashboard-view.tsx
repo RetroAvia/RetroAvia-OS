@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clapperboard,
   Copy,
+  Download,
   Eye,
   KanbanSquare,
   type LucideIcon,
@@ -18,10 +19,12 @@ import {
   ShoppingBag,
   Sparkles,
   Target,
+  Timer,
   Truck,
   Users,
   Wallet,
   X,
+  Zap,
 } from "lucide-react"
 import Link from "next/link"
 import { useMemo, useState } from "react"
@@ -32,10 +35,13 @@ import { InfoTip } from "@/components/shared/info-tip"
 import { KpiCard } from "@/components/shared/kpi-card"
 import { LoadingSkeleton } from "@/components/shared/loading-skeleton"
 import { PageHeader } from "@/components/shared/page-header"
+import { RadialGauge } from "@/components/shared/radial-gauge"
 import { SectionHeader } from "@/components/shared/section-header"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { buildGeminiProPrompt } from "@/features/ai/engine/prompt-builder"
+import { isBackupOverdue } from "@/features/automation/engine/autopilot-engine"
+import { runFullJsonBackup, useAutopilot } from "@/features/automation/hooks/use-autopilot"
 import {
   type ActionPriority,
   buildDailyPriorities,
@@ -59,6 +65,7 @@ import {
 } from "@/lib/data/workspace-queries"
 import { formatEur, formatInt } from "@/lib/format"
 import { cn } from "@/lib/utils"
+import { useAutopilotStore } from "@/stores/autopilot-store"
 import { useUiStore } from "@/stores/ui-store"
 import { parseChannels } from "@/types/domain"
 
@@ -89,6 +96,12 @@ function getGreeting(hour: number): string {
 
 export function DashboardView() {
   const openQuickAction = useUiStore((s) => s.openQuickAction)
+  const setAutopilotDrawerOpen = useUiStore((s) => s.setAutopilotDrawerOpen)
+  const lastBackupAt = useAutopilotStore((s) => s.lastBackupAt)
+  const backupReminderDays = useAutopilotStore((s) => s.backupReminderDays)
+  const autopilotHydrated = useAutopilotStore((s) => s.hydrated)
+  const { health, queue: autoQueue, runningTaskId, executeTask } = useAutopilot()
+
   const settingsQ = useRosSettings()
   const ordersQ = useRosOrders()
   const shipmentsQ = useRosShipments()
@@ -103,6 +116,8 @@ export function DashboardView() {
   const [briefText, setBriefText] = useState("")
   const [briefNote, setBriefNote] = useState("")
   const [briefLoading, setBriefLoading] = useState(false)
+  const [backupDismissed, setBackupDismissed] = useState(false)
+  const [backupBusy, setBackupBusy] = useState(false)
 
   const settings = settingsQ.data ?? null
   const channels = parseChannels(settings?.default_channels)
@@ -286,17 +301,41 @@ export function DashboardView() {
       />
 
       {/* Command Hero Strip */}
-      <GlassCard className="relative overflow-hidden border-gold/25 p-4 sm:p-5">
+      <GlassCard className="ra-hero-sheen relative overflow-hidden border-gold/25 p-4 sm:p-5">
         <span
           aria-hidden="true"
           className="pointer-events-none absolute -right-10 -top-10 size-36 rounded-full bg-gold/10 blur-3xl"
         />
-        <div className="relative flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div className="space-y-0.5">
-            <p className="font-display text-lg font-bold tracking-tight">
-              {greeting}, <span className="brand-gradient-text">RetroAvia</span>
-            </p>
-            <p className="text-xs capitalize text-muted-foreground">{todayLabel}</p>
+        <div className="relative flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => setAutopilotDrawerOpen(true)}
+              className="cursor-pointer rounded-full transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title="Apri Centro Autopilot (Alt+A)"
+            >
+              <RadialGauge
+                value={health.overall}
+                size={76}
+                strokeWidth={6}
+                label="Salute OS"
+                sublabel={`Grado ${health.grade}`}
+                tone={health.overall >= 75 ? "brand" : health.overall >= 50 ? "gold" : "crimson"}
+              />
+            </button>
+            <div className="space-y-0.5">
+              <p className="font-display text-lg font-bold tracking-tight sm:text-xl">
+                {greeting}, <span className="brand-gradient-text">RetroAvia</span>
+              </p>
+              <p className="text-xs capitalize text-muted-foreground">{todayLabel}</p>
+              <button
+                type="button"
+                onClick={() => setAutopilotDrawerOpen(true)}
+                className="inline-flex cursor-pointer items-center gap-1 pt-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-gold hover:underline"
+              >
+                <Zap className="size-3" /> Apri Centro Autopilot ({autoQueue.filter((t) => t.executable).length} pronte)
+              </button>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Link
@@ -309,18 +348,104 @@ export function DashboardView() {
                 <p className="font-medium text-foreground">{editorial.slotShort}</p>
               </div>
             </Link>
-            <div className="surface-inset flex items-center gap-2 rounded-xl px-3 py-2 text-xs">
-              <span className={cn("size-2 shrink-0 rounded-full", criticalCount > 0 ? "bg-crimson" : "bg-emerald")} aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => setAutopilotDrawerOpen(true)}
+              className="surface-inset hover-lift flex cursor-pointer items-center gap-2 rounded-xl px-3 py-2 text-left text-xs transition-colors"
+            >
+              <Timer className="size-4 shrink-0 text-cyan" />
               <div className="leading-tight">
                 <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Stato Banco</p>
                 <p className="font-medium text-foreground">
                   {activeOrdersCount} {activeOrdersCount === 1 ? "ordine attivo" : "ordini attivi"}
                 </p>
               </div>
-            </div>
+            </button>
           </div>
         </div>
       </GlassCard>
+
+      {autopilotHydrated && !backupDismissed && isBackupOverdue(lastBackupAt, backupReminderDays) && (
+        <GlassCard className="flex flex-col gap-3 border-warn/35 bg-warn/8 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2.5 text-xs">
+            <Download className="size-4 shrink-0 text-warn" />
+            <span>
+              <strong>Promemoria sicurezza:</strong>{" "}
+              {lastBackupAt
+                ? `sono passati più di ${backupReminderDays} giorni dall'ultimo backup JSON.`
+                : "non hai ancora scaricato un backup JSON locale dei tuoi dati."}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              variant="brand"
+              size="sm"
+              disabled={backupBusy}
+              onClick={async () => {
+                setBackupBusy(true)
+                try {
+                  const rows = await runFullJsonBackup()
+                  toast.success(`Backup JSON completato (${rows} righe)!`)
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Errore backup")
+                } finally {
+                  setBackupBusy(false)
+                }
+              }}
+            >
+              <Download className="size-3.5" /> {backupBusy ? "Esporto..." : "Scarica Backup Ora"}
+            </Button>
+            <Button variant="ghost" size="icon-sm" aria-label="Nascondi promemoria" onClick={() => setBackupDismissed(true)}>
+              <X className="size-3.5" />
+            </Button>
+          </div>
+        </GlassCard>
+      )}
+
+      {/* Automazioni 1-Clic Strip */}
+      {autoQueue.filter((t) => t.executable && t.kind !== "backup_overdue").length > 0 && (
+        <section className="space-y-2">
+          <div className="flex items-center justify-between">
+            <h2 className="flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-gold">
+              <Zap className="size-3.5" /> Automazioni 1-Clic
+            </h2>
+            <button
+              type="button"
+              onClick={() => setAutopilotDrawerOpen(true)}
+              className="cursor-pointer text-[11px] text-muted-foreground hover:text-gold"
+            >
+              Vedi tutte ({autoQueue.length})
+            </button>
+          </div>
+          <div className="grid gap-2.5 md:grid-cols-3">
+            {autoQueue
+              .filter((t) => t.executable && t.kind !== "backup_overdue")
+              .slice(0, 3)
+              .map((task) => (
+                <GlassCard key={task.id} className="flex flex-col justify-between gap-2.5 p-3.5">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant={task.severity === "critical" ? "crimson" : task.severity === "high" ? "gold" : "cyan"}>
+                        {task.impact}
+                      </Badge>
+                    </div>
+                    <p className="text-xs font-semibold leading-snug">{task.title}</p>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="w-full text-xs hover:border-gold/40 hover:text-gold"
+                    disabled={runningTaskId === task.id}
+                    onClick={() => void executeTask(task)}
+                  >
+                    <Zap className="size-3 text-gold" />
+                    {runningTaskId === task.id ? "Esecuzione..." : task.actionLabel}
+                  </Button>
+                </GlassCard>
+              ))}
+          </div>
+        </section>
+      )}
 
       {settings && !settings.onboarding_completed && (
         <GlassCard className="flex flex-col gap-3 border-gold/40 bg-gold/10 p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -458,11 +583,26 @@ export function DashboardView() {
           </div>
 
           <div className="surface-inset space-y-2 rounded-xl p-3">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <span className="font-mono uppercase tracking-wider text-muted-foreground">Ritmo netto (6 mesi)</span>
-              <span className="font-mono text-gold tabular-nums">
-                Stima fine mese: {formatEur(finance.projectedMonthRevenueCents)}
-              </span>
+              <div className="flex items-center gap-2">
+                {(() => {
+                  const series = finance.monthlySeries
+                  const cur = series[series.length - 1]?.netCents ?? 0
+                  const prev = series[series.length - 2]?.netCents ?? 0
+                  if (prev === 0 && cur === 0) return null
+                  const diffPct = prev !== 0 ? Math.round(((cur - prev) / Math.abs(prev)) * 100) : 100
+                  return (
+                    <Badge variant={diffPct >= 0 ? "emerald" : "crimson"} className="px-1.5 py-0 font-mono text-[10px]">
+                      {diffPct >= 0 ? "+" : ""}
+                      {diffPct}% vs prec.
+                    </Badge>
+                  )
+                })()}
+                <span className="font-mono text-gold tabular-nums">
+                  Stima fine mese: {formatEur(finance.projectedMonthRevenueCents)}
+                </span>
+              </div>
             </div>
             <div className="grid h-14 grid-cols-6 items-end gap-2 pt-1">
               {finance.monthlySeries.map((pt) => {

@@ -1,8 +1,8 @@
 "use client"
 
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowDownToLine, Bot, CheckCircle2, Copy, ExternalLink, Sparkles, Wand2 } from "lucide-react"
-import { useMemo, useState } from "react"
+import { AlertTriangle, ArrowDownToLine, Bot, CheckCircle2, Clapperboard, Copy, ExternalLink, History, Lightbulb, MessageSquare, ShieldCheck, Sparkles, Wand2 } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 import { z } from "zod"
 
@@ -17,6 +17,7 @@ import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
+import { checkBrandCompliance } from "@/config/retroavia-presets"
 import {
   buildGeminiProPrompt,
   PROMPT_TEMPLATES,
@@ -26,6 +27,7 @@ import { extractJsonFromText } from "@/features/ai/lib/extract-json"
 import { computeFinanceSummary } from "@/features/finance/engine/finance"
 import { logActivity } from "@/features/safety/api/safety-api"
 import { computeViralScore } from "@/features/viral/engine/viral-score"
+import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
 import {
   useRosBomItems,
   useRosContentItems,
@@ -40,6 +42,24 @@ import {
 import { formatEur, formatInt } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
 import type { SocialPlatform } from "@/types/domain"
+
+type FreeAiAction =
+  | "rewrite-hooks"
+  | "generate-caption"
+  | "analyze-video"
+  | "smart-dm"
+  | "product-listing"
+  | "finance-audit"
+
+interface AiHistoryEntry {
+  id: string
+  action: FreeAiAction
+  topic: string
+  text: string
+  createdAt: string
+}
+
+const AI_HISTORY_KEY = "ros_ai_history_v1"
 
 const ContentImportSchema = z.object({
   kind: z.literal("content_items"),
@@ -145,12 +165,38 @@ export function AiStudioView() {
   const [importing, setImporting] = useState(false)
 
   // Tab Gemini Free
-  const [freeAction, setFreeAction] = useState<"rewrite-hooks" | "generate-caption" | "analyze-video">("rewrite-hooks")
+  const [freeAction, setFreeAction] = useState<FreeAiAction>("rewrite-hooks")
   const [freeTopic, setFreeTopic] = useState("")
   const [freeContext, setFreeContext] = useState("")
   const [freePlatform, setFreePlatform] = useState<SocialPlatform>("instagram")
   const [freeOutput, setFreeOutput] = useState("")
   const [freeBusy, setFreeBusy] = useState(false)
+  const [aiHistory, setAiHistory] = useState<AiHistoryEntry[]>([])
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(AI_HISTORY_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw) as AiHistoryEntry[]
+        if (Array.isArray(parsed)) setAiHistory(parsed.slice(0, 8))
+      }
+    } catch {
+      // ignora storage
+    }
+  }, [])
+
+  const pushHistory = (entry: Omit<AiHistoryEntry, "id" | "createdAt">) => {
+    const next: AiHistoryEntry[] = [
+      { ...entry, id: `${Date.now()}`, createdAt: new Date().toISOString() },
+      ...aiHistory,
+    ].slice(0, 8)
+    setAiHistory(next)
+    try {
+      window.localStorage.setItem(AI_HISTORY_KEY, JSON.stringify(next))
+    } catch {
+      // ignora
+    }
+  }
 
   const settings = settingsQ.data ?? null
   const products = productsQ.data ?? []
@@ -319,12 +365,72 @@ export function AiStudioView() {
         body: JSON.stringify({ topic: freeTopic, context: freeContext, platform: freePlatform }),
       })
       const json = (await res.json()) as { text?: string; message?: string; error?: string }
-      setFreeOutput(json.text || json.message || json.error || "Nessuna risposta.")
+      const out = json.text || json.message || json.error || "Nessuna risposta."
+      setFreeOutput(out)
+      if (json.text) {
+        pushHistory({ action: freeAction, topic: freeTopic || freeAction, text: json.text })
+      }
     } catch {
       setFreeOutput("Errore di rete nella chiamata Gemini API.")
     } finally {
       setFreeBusy(false)
     }
+  }
+
+  const outputBrandWarnings = useMemo(() => {
+    if (!freeOutput) return []
+    const w = checkBrandCompliance(freeOutput)
+    if (freePlatform === "tiktok" && /\bqr\b/i.test(freeOutput)) {
+      w.push("Attenzione TikTok Anti-QR: il testo cita 'QR' — verifica che nessun QR sia visibile in video.")
+    }
+    return w
+  }, [freeOutput, freePlatform])
+
+  const saveOutputToHooks = async () => {
+    if (!freeOutput.trim()) return
+    const firstLine = freeOutput.split("\n").map((l) => l.replace(/^\d+[\).\s-]+/, "").trim()).find(Boolean) ?? freeOutput.slice(0, 140)
+    const supabase = createClient()
+    const { error } = await supabase.from("ros_hooks").insert({
+      text: firstLine.slice(0, 220),
+      category: "visual",
+      notes: `Generato da AI Studio (${freeAction})`,
+    })
+    if (error) return toast.error(error.message)
+    toast.success("Hook salvato nella Libreria Hook!")
+    invalidateRosKeys(queryClient, ROS_KEYS.viral)
+  }
+
+  const saveOutputToTemplates = async () => {
+    if (!freeOutput.trim()) return
+    const supabase = createClient()
+    const { error } = await supabase.from("ros_templates").insert({
+      kind: freeAction === "product-listing" ? "listing" : "dm",
+      channel: freePlatform === "instagram" ? "ig_dm" : freePlatform,
+      title: (freeTopic.trim() || `AI ${freeAction}`).slice(0, 60),
+      body: freeOutput.trim(),
+      variables: [],
+    })
+    if (error) return toast.error(error.message)
+    toast.success("Salvato nei Template Risposte & Annunci!")
+    invalidateRosKeys(queryClient, ROS_KEYS.channels)
+  }
+
+  const saveOutputToViral = async () => {
+    if (!freeOutput.trim()) return
+    const supabase = createClient()
+    const { error } = await supabase.from("ros_content_items").insert({
+      title: (freeTopic.trim() || `Bozza AI ${freeAction}`).slice(0, 80),
+      theme: freeTopic.trim(),
+      format: "reel_hero",
+      status: "idea",
+      platforms: [freePlatform],
+      caption: freeOutput.trim(),
+      script_json: { hook_0_3s: "", body: freeOutput.trim().slice(0, 400), shots: "", cta: "" },
+      checklist_json: { no_qr_tiktok: false, cover_safe_3_4: false, bright_macro: false, brand_guard: outputBrandWarnings.length === 0, pinned_comment: false },
+    })
+    if (error) return toast.error(error.message)
+    toast.success("Bozza salvata nel Viral Lab!")
+    invalidateRosKeys(queryClient, ROS_KEYS.viral)
   }
 
   if (settingsQ.isLoading) return <LoadingSkeleton rows={5} />
@@ -516,10 +622,30 @@ export function AiStudioView() {
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <Label>Azione</Label>
-                  <NativeSelect value={freeAction} onChange={(e) => setFreeAction(e.target.value as typeof freeAction)}>
+                  <NativeSelect
+                    value={freeAction}
+                    onChange={(e) => {
+                      const next = e.target.value as FreeAiAction
+                      setFreeAction(next)
+                      if (next === "finance-audit") {
+                        setFreeTopic("Audit mensile RetroAvia OS")
+                        setFreeContext(
+                          [
+                            `Cassa attuale: ${formatEur(finance.currentCashCents)}`,
+                            `Entrate mese: ${formatEur(finance.monthIncomeCents)} | Spese mese: ${formatEur(finance.monthExpenseCents)} | Netto: ${formatEur(finance.monthNetCents)} (${finance.monthMarginPct.toFixed(0)}%)`,
+                            `Ordini totali: ${orders.length} | Prodotti attivi: ${products.filter((p) => p.active).length}`,
+                            `Materiali sotto soglia: ${materials.filter((m) => Number(m.stock_qty) <= Number(m.min_stock_qty)).length}`,
+                          ].join("\n"),
+                        )
+                      }
+                    }}
+                  >
                     <option value="rewrite-hooks">Genera 5 Hook 0–3s</option>
                     <option value="generate-caption">Scrivi Caption + Hashtag (Brand Guard)</option>
                     <option value="analyze-video">Analizza metriche video</option>
+                    <option value="smart-dm">Scrivi Risposta DM Cliente</option>
+                    <option value="product-listing">Scrivi Annuncio (Kit 4 Accessori)</option>
+                    <option value="finance-audit">Audit Finanziario Capo Supremo</option>
                   </NativeSelect>
                 </div>
                 <div className="space-y-1">
@@ -546,9 +672,20 @@ export function AiStudioView() {
             </form>
 
             {freeOutput && (
-              <div className="surface-inset space-y-2 rounded-xl p-4">
-                <div className="flex justify-between">
-                  <span className="font-mono text-[11px] uppercase text-gold">Risultato</span>
+              <div className="surface-inset space-y-3 rounded-xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[11px] uppercase text-gold">Risultato</span>
+                    {outputBrandWarnings.length === 0 ? (
+                      <Badge variant="emerald">
+                        <ShieldCheck className="size-3" /> Brand Guard OK
+                      </Badge>
+                    ) : (
+                      <Badge variant="crimson">
+                        <AlertTriangle className="size-3" /> {outputBrandWarnings.length} avvisi
+                      </Badge>
+                    )}
+                  </div>
                   <Button
                     variant="ghost"
                     size="sm"
@@ -560,8 +697,50 @@ export function AiStudioView() {
                     <Copy className="size-3.5" /> Copia
                   </Button>
                 </div>
+                {outputBrandWarnings.length > 0 && (
+                  <p className="rounded-lg border border-crimson/35 bg-crimson/10 p-2 text-xs text-crimson">
+                    {outputBrandWarnings.join(" ")}
+                  </p>
+                )}
                 <p className="whitespace-pre-wrap text-sm leading-relaxed">{freeOutput}</p>
+                <div className="flex flex-wrap gap-2 border-t border-border/60 pt-2.5">
+                  <Button variant="secondary" size="sm" onClick={() => void saveOutputToHooks()}>
+                    <Lightbulb className="size-3.5 text-gold" /> Salva negli Hook
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={() => void saveOutputToTemplates()}>
+                    <MessageSquare className="size-3.5 text-cyan" /> Salva nei Template
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={() => void saveOutputToViral()}>
+                    <Clapperboard className="size-3.5 text-emerald" /> Salva nel Viral Lab
+                  </Button>
+                </div>
               </div>
+            )}
+
+            {aiHistory.length > 0 && (
+              <details className="surface-inset rounded-xl p-3 text-xs">
+                <summary className="flex cursor-pointer items-center gap-1.5 font-semibold text-muted-foreground hover:text-foreground">
+                  <History className="size-3.5 text-gold" /> Cronologia recente ({aiHistory.length})
+                </summary>
+                <div className="mt-2.5 space-y-2">
+                  {aiHistory.map((h) => (
+                    <div key={h.id} className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background/40 px-3 py-2">
+                      <div className="min-w-0">
+                        <p className="truncate font-medium">{h.topic}</p>
+                        <p className="truncate text-[10px] text-muted-foreground">{h.text.slice(0, 90)}</p>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 shrink-0 px-2 text-[11px]"
+                        onClick={() => setFreeOutput(h.text)}
+                      >
+                        Riapri
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </details>
             )}
           </GlassCard>
         </TabsContent>

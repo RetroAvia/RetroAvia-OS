@@ -1,7 +1,7 @@
 "use client"
 
 import { useQueryClient } from "@tanstack/react-query"
-import { Activity, AlertTriangle, ExternalLink, Eye, FileText, MousePointerClick, Radio, RefreshCw, Trophy, Users } from "lucide-react"
+import { Activity, AlertTriangle, Clapperboard, ExternalLink, Eye, FileText, MousePointerClick, Radio, RefreshCw, Trophy, Users } from "lucide-react"
 import dynamic from "next/dynamic"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
@@ -18,8 +18,12 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
-import { useSitePulse } from "@/lib/data/workspace-queries"
-import { formatInt } from "@/lib/format"
+import { getPollLeadingOption } from "@/features/automation/engine/autopilot-engine"
+import { logActivity } from "@/features/safety/api/safety-api"
+import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
+import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
+import { useRosOrderItems, useRosOrders, useRosProducts, useSitePulse } from "@/lib/data/workspace-queries"
+import { formatInt, todayIso } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
 
 const SitePulseTrafficChart = dynamic(
@@ -29,9 +33,15 @@ const SitePulseTrafficChart = dynamic(
 
 export function SitePulseView() {
   const queryClient = useQueryClient()
+  const { notifyWithUndo } = useUndoToast()
   const [days, setDays] = useState(30)
   const pulseQuery = useSitePulse(days)
+  const ordersQ = useRosOrders()
+  const orderItemsQ = useRosOrderItems()
+  const productsQ = useRosProducts()
   const data = pulseQuery.data
+  const openOrders = (ordersQ.data ?? []).filter((o) => o.status !== "delivered" && o.status !== "cancelled")
+  const [creatingPollReel, setCreatingPollReel] = useState(false)
 
   const [wbTitle, setWbTitle] = useState("")
   const [wbNote, setWbNote] = useState("")
@@ -123,6 +133,32 @@ export function SitePulseView() {
             <KpiCard label="Sfida Creativa" value={String(data.contest?.total_entries ?? 0)} hint={`${data.contest?.pending_entries ?? 0} in attesa moderazione`} icon={Trophy} tone={data.contest?.pending_entries ? "crimson" : "default"} />
           </div>
 
+          <GlassCard className="grid gap-3 p-4 sm:grid-cols-3">
+            {(() => {
+              const sess = Math.max(1, data.analytics.unique_sessions)
+              const ctr = ((data.analytics.outbound_clicks / sess) * 100).toFixed(1)
+              const pps = (data.analytics.pageviews / sess).toFixed(2)
+              return (
+                <>
+                  <div className="surface-inset rounded-xl px-3 py-2 text-xs">
+                    <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">CTR Outbound</p>
+                    <p className="font-display text-lg font-bold text-gold tabular-nums">{ctr}%</p>
+                  </div>
+                  <div className="surface-inset rounded-xl px-3 py-2 text-xs">
+                    <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Pagine / Sessione</p>
+                    <p className="font-display text-lg font-bold text-cyan tabular-nums">{pps}</p>
+                  </div>
+                  <div className="surface-inset rounded-xl px-3 py-2 text-xs">
+                    <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Funnel Visite → Click</p>
+                    <p className="font-mono text-xs font-semibold text-emerald tabular-nums">
+                      {formatInt(data.analytics.unique_visitors)} → {formatInt(data.analytics.unique_sessions)} → {formatInt(data.analytics.outbound_clicks)}
+                    </p>
+                  </div>
+                </>
+              )
+            })()}
+          </GlassCard>
+
           <div className="grid gap-4 lg:grid-cols-3">
             <GlassCard className="space-y-4 lg:col-span-2">
               <SectionHeader title="Traffico giornaliero" description="Pagine viste e sessioni sul sito pubblico RetroAvia" />
@@ -139,6 +175,32 @@ export function SitePulseView() {
                 <Badge variant={wbActive ? "emerald" : "outline"}>{wbActive ? "Live" : "Nascosto"}</Badge>
               </div>
               <form onSubmit={saveWorkbench} className="space-y-3">
+                {openOrders.length > 0 && (
+                  <div className="space-y-1">
+                    <Label>Compila da Ordine Attivo (1-clic)</Label>
+                    <NativeSelect
+                      value=""
+                      onChange={(e) => {
+                        const ord = openOrders.find((o) => o.id === e.target.value)
+                        if (!ord) return
+                        const firstItem = (orderItemsQ.data ?? []).find((i) => i.order_id === ord.id)
+                        const prod = firstItem?.product_id ? (productsQ.data ?? []).find((p) => p.id === firstItem.product_id) : undefined
+                        setWbTitle(firstItem?.product_name_snapshot ?? `Lavorazione ${ord.order_code}`)
+                        setWbNote(`Sul banco · rif. ${ord.order_code}`)
+                        setWbCategory(prod?.category === "console" ? "gameboy" : prod?.category === "case_3d" ? "3d" : "casio")
+                        setWbPct(ord.status === "packed" ? 90 : ord.status === "in_progress" ? 55 : 20)
+                        setWbEta(ord.status === "packed" ? "Pronto alla spedizione" : "In preparazione")
+                      }}
+                    >
+                      <option value="">Scegli ordine aperto...</option>
+                      {openOrders.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.order_code} ({o.status})
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                )}
                 <div className="space-y-1">
                   <Label>Progetto sul banco</Label>
                   <Input value={wbTitle} onChange={(e) => setWbTitle(e.target.value)} placeholder="Es. Casio F-91W Zelda" />
@@ -263,10 +325,14 @@ export function SitePulseView() {
                   <div className="space-y-2.5">
                     {Object.entries(data.poll.votes_by_option ?? {}).map(([opt, count]) => {
                       const pct = data.poll && data.poll.total_votes > 0 ? Math.round((Number(count) / data.poll.total_votes) * 100) : 0
+                      const winner = getPollLeadingOption(data.poll)
+                      const isWinner = Boolean(winner && winner.votes === Number(count) && winner.votes > 0)
                       return (
                         <div key={opt} className="space-y-1">
                           <div className="flex items-center justify-between text-xs">
-                            <span className="truncate font-medium">{opt}</span>
+                            <span className={`truncate font-medium ${isWinner ? "text-gold" : ""}`}>
+                              {opt} {isWinner ? " · In testa" : ""}
+                            </span>
                             <span className="font-mono text-muted-foreground tabular-nums">{count} ({pct}%)</span>
                           </div>
                           <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
@@ -276,6 +342,69 @@ export function SitePulseView() {
                       )
                     })}
                   </div>
+                  {(() => {
+                    const winner = getPollLeadingOption(data.poll)
+                    if (!winner) return null
+                    return (
+                      <Button
+                        variant="brand"
+                        size="sm"
+                        className="w-full"
+                        disabled={creatingPollReel}
+                        onClick={async () => {
+                          setCreatingPollReel(true)
+                          try {
+                            const supabase = createClient()
+                            const { data: created, error } = await supabase
+                              .from("ros_content_items")
+                              .insert({
+                                title: `Reel Richiesto dai Fan — ${winner.label}`,
+                                theme: winner.label,
+                                format: "reel_hero",
+                                status: "idea",
+                                platforms: ["instagram", "tiktok"],
+                                scheduled_for: todayIso(),
+                                script_json: {
+                                  hook_0_3s: `Avete votato in tantissimi: oggi vi mostro ${winner.label}.`,
+                                  body: "Realizzazione sul banco, cifre nitide e chiusura sul Kit 4 Accessori.",
+                                  shots: "0-2s poll reveal · 2-15s banco macro · 15-24s kit e wrist-roll.",
+                                  cta: "Prossimo sondaggio aperto sul sito nel link in bio.",
+                                },
+                                caption: `Avete scelto ${winner.label} nel sondaggio sul sito! Ecco come nasce sul banco con il kit completo da 4 accessori.`,
+                                hashtags: "#retroavia #sondaggio #casiomod #customwatch",
+                                checklist_json: {
+                                  no_qr_tiktok: false,
+                                  cover_safe_3_4: false,
+                                  bright_macro: false,
+                                  brand_guard: true,
+                                  pinned_comment: false,
+                                },
+                              })
+                              .select("id")
+                              .single()
+                            if (error) throw new Error(error.message)
+                            const act = created
+                              ? await logActivity({
+                                  entityType: "ros_content_items",
+                                  entityId: created.id,
+                                  action: "create",
+                                  summary: `Bozza Reel da sondaggio: ${winner.label}`,
+                                })
+                              : null
+                            notifyWithUndo(`Bozza Reel creata per "${winner.label}"!`, act)
+                            invalidateRosKeys(queryClient, ROS_KEYS.viral)
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : "Errore creazione bozza")
+                          } finally {
+                            setCreatingPollReel(false)
+                          }
+                        }}
+                      >
+                        <Clapperboard className="size-3.5" />
+                        {creatingPollReel ? "Creazione..." : `Crea Video su "${winner.label}"`}
+                      </Button>
+                    )
+                  })()}
                 </div>
               ) : (
                 <p className="text-xs text-muted-foreground">Nessun sondaggio attivo.</p>

@@ -1,7 +1,7 @@
 "use client"
 
 import { useQueryClient } from "@tanstack/react-query"
-import { Download, Save, ShieldCheck, Store, Upload } from "lucide-react"
+import { Download, Save, ShieldCheck, Store, Upload, Zap } from "lucide-react"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import { z } from "zod"
@@ -17,10 +17,12 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
+import { isBackupOverdue } from "@/features/automation/engine/autopilot-engine"
 import { downloadTextFile, toCsv } from "@/lib/csv"
 import { useRosSettings } from "@/lib/data/workspace-queries"
-import { centsToInput, parseEurToCents, todayIso } from "@/lib/format"
+import { centsToInput, formatDate, parseEurToCents, todayIso } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
+import { useAutopilotStore } from "@/stores/autopilot-store"
 import { parseChannels, type ChannelConfig } from "@/types/domain"
 
 import { SecurityMfaCard } from "./security-mfa-card"
@@ -66,6 +68,14 @@ export function SettingsView() {
   const user = useSessionUser()
   const queryClient = useQueryClient()
   const settingsQ = useRosSettings()
+  const autoSyncWb = useAutopilotStore((s) => s.autoSyncWorkbenchOnStart)
+  const autoOfferDm = useAutopilotStore((s) => s.autoOfferTrackingDmOnShip)
+  const backupReminderDays = useAutopilotStore((s) => s.backupReminderDays)
+  const followupDelayDays = useAutopilotStore((s) => s.followupDelayDays)
+  const keyboardShortcutsEnabled = useAutopilotStore((s) => s.keyboardShortcutsEnabled)
+  const lastBackupAt = useAutopilotStore((s) => s.lastBackupAt)
+  const updatePrefs = useAutopilotStore((s) => s.updatePrefs)
+  const recordBackup = useAutopilotStore((s) => s.recordBackup)
 
   const [cash, setCash] = useState("0,00")
   const [revGoal, setRevGoal] = useState("1000,00")
@@ -156,6 +166,7 @@ export function SettingsView() {
         dump[table] = data ?? []
       }
       downloadTextFile(`retroavia-os-backup-${todayIso()}.json`, JSON.stringify(dump, null, 2), "application/json")
+      recordBackup()
       toast.success("Copia completa di sicurezza scaricata!")
     } catch {
       toast.error("Errore durante il salvataggio del backup")
@@ -400,6 +411,77 @@ export function SettingsView() {
       </form>
 
       <div className="grid gap-4 lg:grid-cols-2">
+        <GlassCard className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Zap className="size-4 text-gold" />
+              <h2 className="font-display text-base font-semibold">Centro Automazioni & UX</h2>
+            </div>
+            <Badge variant={isBackupOverdue(lastBackupAt, backupReminderDays) ? "warn" : "emerald"}>
+              {lastBackupAt ? `Ultimo backup: ${formatDate(lastBackupAt)}` : "Backup mai eseguito"}
+            </Badge>
+          </div>
+          <div className="space-y-2.5 text-xs">
+            <div className="surface-inset flex items-center justify-between gap-3 rounded-xl px-3 py-2.5">
+              <div>
+                <p className="font-medium">Auto-Sync Banco Live all&apos;avvio ordine</p>
+                <p className="text-[11px] text-muted-foreground">Aggiorna il widget pubblico appena sposti un ordine in &ldquo;In Lavorazione&rdquo;.</p>
+              </div>
+              <Switch
+                checked={autoSyncWb}
+                onCheckedChange={(checked) => updatePrefs({ autoSyncWorkbenchOnStart: checked })}
+                aria-label="Auto-Sync Banco Live"
+              />
+            </div>
+            <div className="surface-inset flex items-center justify-between gap-3 rounded-xl px-3 py-2.5">
+              <div>
+                <p className="font-medium">Suggerisci DM tracking alla spedizione</p>
+                <p className="text-[11px] text-muted-foreground">Mostra scorciatoia rapida per copiare il messaggio cliente col link.</p>
+              </div>
+              <Switch
+                checked={autoOfferDm}
+                onCheckedChange={(checked) => updatePrefs({ autoOfferTrackingDmOnShip: checked })}
+                aria-label="Suggerisci DM tracking"
+              />
+            </div>
+            <div className="surface-inset flex items-center justify-between gap-3 rounded-xl px-3 py-2.5">
+              <div>
+                <p className="font-medium">Scorciatoie Tastiera (G + lettera, ?, N, Alt+A)</p>
+                <p className="text-[11px] text-muted-foreground">Naviga tra tutti i 12 moduli senza usare il mouse.</p>
+              </div>
+              <Switch
+                checked={keyboardShortcutsEnabled}
+                onCheckedChange={(checked) => updatePrefs({ keyboardShortcutsEnabled: checked })}
+                aria-label="Scorciatoie Tastiera"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div className="space-y-1">
+                <Label className="text-[11px]">Promemoria Follow-up (gg)</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={60}
+                  className="h-8 text-xs"
+                  value={followupDelayDays}
+                  onChange={(e) => updatePrefs({ followupDelayDays: Math.max(1, Math.min(60, Number(e.target.value) || 5)) })}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px]">Promemoria Backup (gg)</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={90}
+                  className="h-8 text-xs"
+                  value={backupReminderDays}
+                  onChange={(e) => updatePrefs({ backupReminderDays: Math.max(1, Math.min(90, Number(e.target.value) || 14)) })}
+                />
+              </div>
+            </div>
+          </div>
+        </GlassCard>
+
         <GlassCard className="space-y-3">
           <h2 className="font-display text-base font-semibold">Backup & Ripristino Dati</h2>
           <p className="text-xs text-muted-foreground">

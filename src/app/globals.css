@@ -271,6 +271,142 @@
   contain-intrinsic-size: auto none auto 160px;
 }
 
+/* ---------- Obsidian Studio Autopilot Utilities ---------- */
+.ra-hero-sheen {
+  background-image: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--ra-gold) 9%, transparent) 0%,
+    transparent 45%,
+    color-mix(in srgb, var(--ra-crimson) 6%, transparent) 100%
+  );
+}
+
+.ra-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.35rem;
+  height: 1.3rem;
+  padding-inline: 0.35rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--background) 85%, transparent);
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--foreground) 8%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--muted-foreground);
+}
+
+.ra-table-wrap {
+  overflow-x: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+  border-radius: 1rem;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 85%, transparent);
+}
+
+.ra-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.8125rem;
+}
+
+.ra-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: color-mix(in srgb, var(--secondary) 94%, var(--background));
+}
+
+.ra-table th {
+  padding: 0.65rem 0.875rem;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--muted-foreground);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.ra-table td {
+  padding: 0.7rem 0.875rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  vertical-align: middle;
+}
+
+.ra-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ra-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--ra-gold) 4%, transparent);
+}
+
+@container (width < 640px) {
+  .ra-table,
+  .ra-table thead,
+  .ra-table tbody,
+  .ra-table tr,
+  .ra-table td {
+    display: block;
+  }
+  .ra-table thead {
+    display: none;
+  }
+  .ra-table tr {
+    margin: 0.65rem;
+    border-radius: 0.875rem;
+    border: 1px solid var(--border);
+    background: var(--surface-inset);
+    padding: 0.45rem 0.7rem;
+  }
+  .ra-table td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    border-bottom: 1px dashed color-mix(in srgb, var(--border) 55%, transparent);
+    padding: 0.4rem 0;
+  }
+  .ra-table td:last-child {
+    border-bottom: 0;
+    justify-content: flex-end;
+    padding-top: 0.55rem;
+  }
+  .ra-table td[data-label]::before {
+    content: attr(data-label);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--muted-foreground);
+  }
+}
+
+@keyframes ra-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.ra-drawer-slide {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: ra-drawer-in 0.2s ease-out both;
+  }
+}
+
 /* ---------- Animazioni sobrie (opt-in per reduced motion) ---------- */
 @keyframes ra-fade-up {
   from {

@@ -1,6 +1,6 @@
 "use client"
 
-import { HelpCircle, LogOut, Menu, Moon, Plus, Search, Sun, Undo2, X } from "lucide-react"
+import { HelpCircle, LogOut, Menu, Moon, Plus, Search, Sun, Timer, Undo2, X, Zap } from "lucide-react"
 import { useTheme } from "next-themes"
 import dynamic from "next/dynamic"
 import Link from "next/link"
@@ -10,6 +10,8 @@ import { toast } from "sonner"
 
 import { BrandLogo } from "@/components/layout/brand-logo"
 import { useNavBadges } from "@/components/layout/sidebar"
+import { useAutopilot } from "@/features/automation/hooks/use-autopilot"
+import { formatTimerClock, getBenchElapsedSeconds, useAutopilotStore } from "@/stores/autopilot-store"
 
 const GlossaryDialog = dynamic(
   () => import("@/components/layout/glossary-dialog").then((m) => m.GlossaryDialog),
@@ -36,16 +38,29 @@ export function Topbar() {
   const pathname = usePathname()
   const router = useRouter()
   const setCommandPaletteOpen = useUiStore((s) => s.setCommandPaletteOpen)
+  const setAutopilotDrawerOpen = useUiStore((s) => s.setAutopilotDrawerOpen)
   const openQuickAction = useUiStore((s) => s.openQuickAction)
   const setMobileMenuOpen = useUiStore((s) => s.setMobileMenuOpen)
   const lastUndo = useUndoStore((s) => s.lastUndo)
+  const benchTimer = useAutopilotStore((s) => s.benchTimer)
+  const { executableCount } = useAutopilot()
   const { runLastUndo } = useUndoToast()
   const [guideOpen, setGuideOpen] = useState(false)
   const [guideMounted, setGuideMounted] = useState(false)
   const [undoing, setUndoing] = useState(false)
+  const [timerTick, setTimerTick] = useState(0)
 
   const activeNav = ALL_NAV_ITEMS.find((item) => isActivePath(pathname, item.href))
   const ActiveIcon = activeNav?.icon
+
+  useEffect(() => {
+    if (!benchTimer || benchTimer.startedAt === null) return
+    const id = window.setInterval(() => setTimerTick((n) => n + 1), 1000)
+    return () => window.clearInterval(id)
+  }, [benchTimer])
+
+  void timerTick
+  const elapsedClock = benchTimer ? formatTimerClock(getBenchElapsedSeconds(benchTimer)) : null
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -117,6 +132,42 @@ export function Topbar() {
           aria-label="Apri command palette"
         >
           <Search className="size-4" />
+        </Button>
+
+        {elapsedClock && benchTimer && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setAutopilotDrawerOpen(true)}
+            title={`Timer Banco: ${benchTimer.orderCode} (${benchTimer.productName})`}
+            className="hidden border-cyan/35 bg-cyan/10 font-mono text-xs text-cyan hover:bg-cyan/20 hover:text-cyan sm:inline-flex"
+          >
+            <Timer className="size-3.5" />
+            <span className="tabular-nums">{elapsedClock}</span>
+          </Button>
+        )}
+
+        <Button
+          variant="outline"
+          size="icon-sm"
+          onClick={() => setAutopilotDrawerOpen(true)}
+          aria-label={`Apri Centro Autopilot (${executableCount} automazioni pronte)`}
+          title="Centro Autopilot (Alt+A)"
+          className={cn(
+            "relative md:h-8 md:w-auto md:px-2.5",
+            executableCount > 0 && "border-gold/40 bg-gold/10 text-gold hover:bg-gold/18 hover:text-gold",
+          )}
+        >
+          <Zap className="size-3.5" />
+          <span className="hidden text-xs md:inline">Autopilot</span>
+          {executableCount > 0 && (
+            <span className="ml-0.5 hidden rounded-full bg-gold px-1.5 py-0.5 font-mono text-[9px] font-bold leading-none text-[#16100a] tabular-nums md:inline">
+              {executableCount}
+            </span>
+          )}
+          {executableCount > 0 && (
+            <span className="absolute right-1 top-1 size-1.5 rounded-full bg-gold md:hidden" aria-hidden="true" />
+          )}
         </Button>
 
         {lastUndo && (

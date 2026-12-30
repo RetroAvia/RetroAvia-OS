@@ -5,7 +5,9 @@ import {
   AlertTriangle,
   Boxes,
   Calculator,
+  Download,
   ExternalLink,
+  History,
   Layers,
   Minus,
   Pencil,
@@ -13,6 +15,7 @@ import {
   Search,
   ShoppingCart,
   Store,
+  Timer,
   Trash2,
   Truck,
 } from "lucide-react"
@@ -33,6 +36,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { computeMaterialRunwayDays } from "@/features/automation/engine/autopilot-engine"
+import { computeFinanceSummary } from "@/features/finance/engine/finance"
 import {
   buildSupplierReorderCart,
   computeInventoryValueCents,
@@ -44,16 +49,19 @@ import {
 } from "@/features/inventory/engine/bom"
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
+import { downloadTextFile, toCsv } from "@/lib/csv"
 import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
 import {
   useRosBomItems,
   useRosMaterials,
+  useRosOrders,
   useRosProducts,
   useRosSettings,
   useRosStockMovements,
   useRosSuppliers,
+  useRosTransactions,
 } from "@/lib/data/workspace-queries"
-import { formatEur, parseEurToCents, todayIso } from "@/lib/format"
+import { formatDateTime, formatEur, parseEurToCents, todayIso } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
 import { safeExternalUrl } from "@/lib/utils"
 import {
@@ -100,20 +108,35 @@ export function InventoryView() {
   const productsQuery = useRosProducts()
   const bomQuery = useRosBomItems()
   const suppliersQuery = useRosSuppliers()
-  const movementsQuery = useRosStockMovements(30)
+  const movementsQuery = useRosStockMovements(120)
+  const ordersQuery = useRosOrders()
+  const txQuery = useRosTransactions()
 
   const materials = materialsQuery.data ?? []
   const products = productsQuery.data ?? []
   const bomItems = bomQuery.data ?? []
   const suppliers = suppliersQuery.data ?? []
   const movements = movementsQuery.data ?? []
+  const orders = ordersQuery.data ?? []
+  const transactions = txQuery.data ?? []
   const settings = settingsQuery.data ?? {
     electricity_cost_per_kwh_cents: 28,
     printer_wattage: 120,
     filament_cost_per_kg_cents: 2000,
+    initial_cash_cents: 0,
+    monthly_revenue_goal_cents: 100000,
+    monthly_profit_goal_cents: 50000,
+    budget_stock_pct: 40,
+    budget_growth_pct: 35,
+    budget_personal_pct: 25,
     default_channels: [],
   }
   const channels = parseChannels(settings.default_channels)
+  const finance = useMemo(
+    () => computeFinanceSummary(transactions, orders, settings),
+    [transactions, orders, settings],
+  )
+  const stockJarCents = finance.jars.find((j) => j.id === "stock")?.amountCents ?? 0
 
   const [matDialog, setMatDialog] = useState(false)
   const [editMat, setEditMat] = useState<RosMaterial | null>(null)
@@ -124,6 +147,9 @@ export function InventoryView() {
   const [bomProduct, setBomProduct] = useState<RosProduct | null>(null)
   const [calcChannelId, setCalcChannelId] = useState("ebay")
   const [calcShipping, setCalcShipping] = useState("5,90")
+  const [simProductId, setSimProductId] = useState("")
+  const [simPriceDelta, setSimPriceDelta] = useState(0)
+  const [cartOverrides, setCartOverrides] = useState<Record<string, { enabled: boolean; qty: number }>>({})
   const [search, setSearch] = useState("")
   const [catFilter, setCatFilter] = useState<"all" | MaterialCategory>("all")
   const [onlyLow, setOnlyLow] = useState(false)
@@ -188,18 +214,30 @@ export function InventoryView() {
     invalidateRosKeys(queryClient, ROS_KEYS.inventory)
   }
 
-  const createReorderOrder = async (group: SupplierReorderGroup) => {
+  const createReorderOrder = async (
+    group: SupplierReorderGroup,
+    overrideItems?: Array<{ material: RosMaterial; qty: number; estimatedCostCents: number }>,
+    overrideTotalCents?: number,
+  ) => {
     setBusySupplier(group.supplierName)
     try {
       const supabase = createClient()
-      const itemized = group.items.map((i) => `${i.material.name} x${i.suggestedQty} ${i.material.unit}`).join(", ")
+      const finalItems = overrideItems
+        ? overrideItems
+        : group.items.map((i) => ({ material: i.material, qty: i.suggestedQty, estimatedCostCents: i.estimatedCostCents }))
+      if (finalItems.length === 0) {
+        toast.info("Seleziona almeno un articolo da ordinare.")
+        return
+      }
+      const totalCents = overrideTotalCents ?? group.estimatedTotalCents
+      const itemized = finalItems.map((i) => `${i.material.name} x${i.qty} ${i.material.unit}`).join(", ")
 
       const { data: tx, error: txErr } = await supabase
         .from("ros_transactions")
         .insert({
           type: "expense",
           category: "materials",
-          amount_cents: group.estimatedTotalCents,
+          amount_cents: totalCents,
           supplier_id: group.supplierId,
           occurred_on: todayIso(),
           description: `Riordino scorte: ${group.supplierName}`,
@@ -223,7 +261,7 @@ export function InventoryView() {
             entityType: "ros_transactions",
             entityId: tx.id,
             action: "create",
-            summary: `Riordino scorte ${group.supplierName} (${formatEur(group.estimatedTotalCents)})`,
+            summary: `Riordino scorte ${group.supplierName} (${formatEur(totalCents)})`,
           })
         : null
       notifyWithUndo(`Spesa e pacco in arrivo creati per ${group.supplierName}!`, act)
@@ -233,6 +271,19 @@ export function InventoryView() {
     } finally {
       setBusySupplier(null)
     }
+  }
+
+  const exportMovementsCsv = () => {
+    const matMap = new Map(materials.map((m) => [m.id, m]))
+    const csv = toCsv(
+      ["Data", "Materiale", "Delta", "Unità", "Motivo", "Note"],
+      movements.map((mv) => {
+        const m = matMap.get(mv.material_id)
+        return [mv.created_at, m?.name ?? mv.material_id, mv.delta_qty, m?.unit ?? "", mv.reason, mv.notes]
+      }),
+    )
+    downloadTextFile(`retroavia-movimenti-stock-${todayIso()}.csv`, csv, "text/csv;charset=utf-8")
+    toast.success("CSV movimenti stock esportato!")
   }
 
   const calcChannel = channels.find((c) => c.id === calcChannelId) ?? {
@@ -303,6 +354,9 @@ export function InventoryView() {
           <TabsTrigger value="materials">Materiali ({materials.length})</TabsTrigger>
           <TabsTrigger value="products">Prodotti & Costi ({products.length})</TabsTrigger>
           <TabsTrigger value="reorders">Riordini & Fornitori ({lowStock.length})</TabsTrigger>
+          <TabsTrigger value="movements">
+            <History className="size-3.5" /> Movimenti ({movements.length})
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="materials" className="space-y-4">
@@ -378,6 +432,7 @@ export function InventoryView() {
                 const sup = suppliers.find((s) => s.id === mat.preferred_supplier_id)
                 const buyUrl = safeExternalUrl(mat.last_purchase_url || sup?.website_url)
                 const isBusy = busyMatId === mat.id
+                const runway = computeMaterialRunwayDays(mat, movements)
                 return (
                   <GlassCard key={mat.id} className="cv-below-fold flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 flex-1 space-y-1.5">
@@ -385,6 +440,11 @@ export function InventoryView() {
                         <p className="font-medium">{mat.name}</p>
                         {mat.sku && <Badge variant="outline" className="font-mono">{mat.sku}</Badge>}
                         {isLow && <Badge variant="crimson">Quasi finito</Badge>}
+                        {runway.daysLeft !== null && (
+                          <Badge variant={runway.daysLeft <= 10 ? "warn" : "cyan"} className="font-mono text-[10px]">
+                            ~{runway.daysLeft}g autonomia
+                          </Badge>
+                        )}
                         {sup && <Badge variant="secondary">{sup.name}</Badge>}
                       </div>
                       <p className="text-xs text-muted-foreground tabular-nums">
@@ -494,6 +554,79 @@ export function InventoryView() {
               {calcShippingCents === 0 ? "A carico cliente (0 €)" : "Imposta 0 € (a carico cliente)"}
             </Button>
           </GlassCard>
+
+          {products.length > 0 && (() => {
+            const simProd = products.find((p) => p.id === simProductId) ?? products[0]
+            const simCost = computeProductUnitCost(simProd, bomItems, materials, settings)
+            const simPriceCents = Math.max(500, simProd.base_price_cents + simPriceDelta * 100)
+            return (
+              <GlassCard className="ra-hero-sheen space-y-3 border-gold/25 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold">
+                    <Calculator className="size-4 text-gold" />
+                    Simulatore Margini Multi-Canale (What-If)
+                  </div>
+                  <Badge variant="gold" className="font-mono tabular-nums">
+                    Prezzo test: {formatEur(simPriceCents)}
+                  </Badge>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label>Prodotto</Label>
+                    <NativeSelect value={simProd.id} onChange={(e) => { setSimProductId(e.target.value); setSimPriceDelta(0) }}>
+                      {products.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({formatEur(p.base_price_cents)})
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <Label>Variazione prezzo</Label>
+                      <span className="font-mono font-semibold text-gold tabular-nums">
+                        {simPriceDelta >= 0 ? "+" : ""}{simPriceDelta} €
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-20}
+                      max={40}
+                      step={1}
+                      value={simPriceDelta}
+                      onChange={(e) => setSimPriceDelta(Number(e.target.value))}
+                      className="h-2 w-full cursor-pointer appearance-none rounded-full bg-secondary accent-[#f2bc52]"
+                    />
+                  </div>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  {channels.slice(0, 4).map((ch) => {
+                    const br = computePricingBreakdown(simPriceCents, simCost.totalUnitCostCents, calcShippingCents, ch)
+                    const hourly = simProd.labor_min > 0 ? Math.round((Math.max(0, br.netProfitCents) / simProd.labor_min) * 60) : null
+                    return (
+                      <div key={ch.id} className="surface-inset space-y-1 rounded-xl p-3 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold">{ch.label}</span>
+                          <span className="font-mono text-[10px] text-muted-foreground">{ch.feePct}%</span>
+                        </div>
+                        <p className={`font-display text-lg font-bold tabular-nums ${br.netProfitCents >= 0 ? "text-emerald" : "text-crimson"}`}>
+                          {formatEur(br.netProfitCents)}
+                        </p>
+                        <p className="text-[10px] text-muted-foreground tabular-nums">
+                          Marg. {br.marginPct.toFixed(0)}% · Pareggio {formatEur(br.breakEvenPriceCents)}
+                        </p>
+                        {hourly !== null && (
+                          <p className="flex items-center gap-1 font-mono text-[10px] text-gold tabular-nums">
+                            <Timer className="size-3" /> {formatEur(hourly)}/ora
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </GlassCard>
+            )
+          })()}
 
           {products.length === 0 ? (
             <EmptyState
@@ -626,17 +759,37 @@ export function InventoryView() {
                 {reorderCart.map((group) => {
                   const url = safeExternalUrl(group.websiteUrl)
                   const isBusy = busySupplier === group.supplierName
+                  const effectiveItems = group.items.map((item) => {
+                    const ov = cartOverrides[item.material.id]
+                    const enabled = ov ? ov.enabled : true
+                    const qty = ov ? ov.qty : item.suggestedQty
+                    return {
+                      material: item.material,
+                      enabled,
+                      qty,
+                      estimatedCostCents: qty * item.material.unit_cost_cents,
+                    }
+                  })
+                  const selectedItems = effectiveItems.filter((i) => i.enabled && i.qty > 0)
+                  const selectedSubtotal = selectedItems.reduce((a, i) => a + i.estimatedCostCents, 0)
+                  const selectedTotal = selectedSubtotal + (selectedItems.length > 0 ? group.shippingCostCents : 0)
+                  const coveredByJar = selectedTotal <= stockJarCents
+                  const coveredByCash = selectedTotal <= finance.currentCashCents
+
                   return (
                     <GlassCard key={group.supplierName} className="space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <Truck className="size-4 text-gold" />
                           <h3 className="font-display text-base font-semibold">{group.supplierName}</h3>
-                          <Badge variant="crimson">{group.items.length} articoli</Badge>
+                          <Badge variant="crimson">{selectedItems.length}/{group.items.length} selezionati</Badge>
+                          <Badge variant={coveredByJar ? "emerald" : coveredByCash ? "warn" : "crimson"}>
+                            {coveredByJar ? "Coperto da Salvadanaio" : coveredByCash ? "Usa cassa" : "Oltre cassa"}
+                          </Badge>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-sm font-bold text-gold tabular-nums">
-                            Stima: {formatEur(group.estimatedTotalCents)}
+                            Totale: {formatEur(selectedTotal)}
                           </span>
                           {url && (
                             <Button asChild variant="outline" size="sm">
@@ -645,20 +798,77 @@ export function InventoryView() {
                               </a>
                             </Button>
                           )}
-                          <Button variant="brand" size="sm" disabled={isBusy} onClick={() => createReorderOrder(group)}>
-                            {isBusy ? "Salvataggio..." : "Segna comprato"}
+                          <Button
+                            variant="brand"
+                            size="sm"
+                            disabled={isBusy || selectedItems.length === 0}
+                            onClick={() => void createReorderOrder(group, selectedItems, selectedTotal)}
+                          >
+                            {isBusy ? "Salvataggio..." : "Crea Spesa + Pacco"}
                           </Button>
                         </div>
                       </div>
                       <div className="divide-y divide-border/50">
-                        {group.items.map((item) => (
-                          <div key={item.material.id} className="flex items-center justify-between py-2 text-xs">
-                            <span>
-                              <strong>{item.material.name}</strong> — hai {item.material.stock_qty} / minimo {item.material.min_stock_qty} {item.material.unit}
-                            </span>
-                            <span className="font-mono text-muted-foreground tabular-nums">
-                              Consigliato +{item.suggestedQty} {item.material.unit} ({formatEur(item.estimatedCostCents)})
-                            </span>
+                        {effectiveItems.map((item) => (
+                          <div key={item.material.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+                            <label className="flex min-w-0 flex-1 items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={item.enabled}
+                                onChange={(e) =>
+                                  setCartOverrides((prev) => ({
+                                    ...prev,
+                                    [item.material.id]: { enabled: e.target.checked, qty: item.qty },
+                                  }))
+                                }
+                                className="accent-[#f2bc52]"
+                              />
+                              <span className={item.enabled ? "" : "text-muted-foreground line-through"}>
+                                <strong>{item.material.name}</strong> — hai {item.material.stock_qty} / min {item.material.min_stock_qty} {item.material.unit}
+                              </span>
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <div className="surface-inset flex items-center gap-0.5 rounded-lg p-0.5">
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  className="size-6"
+                                  onClick={() =>
+                                    setCartOverrides((prev) => ({
+                                      ...prev,
+                                      [item.material.id]: {
+                                        enabled: item.enabled,
+                                        qty: Math.max(1, item.qty - (item.material.unit === "g" ? 100 : 1)),
+                                      },
+                                    }))
+                                  }
+                                >
+                                  <Minus className="size-3" />
+                                </Button>
+                                <span className="min-w-[52px] text-center font-mono text-[11px] font-semibold tabular-nums">
+                                  {item.qty} {item.material.unit}
+                                </span>
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  className="size-6"
+                                  onClick={() =>
+                                    setCartOverrides((prev) => ({
+                                      ...prev,
+                                      [item.material.id]: {
+                                        enabled: item.enabled,
+                                        qty: item.qty + (item.material.unit === "g" ? 100 : 1),
+                                      },
+                                    }))
+                                  }
+                                >
+                                  <Plus className="size-3" />
+                                </Button>
+                              </div>
+                              <span className="w-16 text-right font-mono text-muted-foreground tabular-nums">
+                                {formatEur(item.estimatedCostCents)}
+                              </span>
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -730,33 +940,51 @@ export function InventoryView() {
             )}
           </div>
         </TabsContent>
-      </Tabs>
-
-      {movements.length > 0 && (
-        <details className="glass-card rounded-2xl p-4">
-          <summary className="cursor-pointer font-display text-sm font-semibold text-foreground">
-            Storico movimenti stock ({movements.length} recenti)
-          </summary>
-          <div className="mt-3 max-h-64 overflow-y-auto divide-y divide-border/50 text-xs">
-            {movements.map((mv) => {
-              const mat = materials.find((m) => m.id === mv.material_id)
-              const pos = mv.delta_qty > 0
-              return (
-                <div key={mv.id} className="flex items-center justify-between gap-2 py-2">
-                  <div className="min-w-0 truncate">
-                    <span className="font-medium text-foreground">{mat?.name ?? "Materiale"}</span>
-                    <span className="ml-2 text-muted-foreground">{mv.notes || mv.reason}</span>
-                  </div>
-                  <span className={pos ? "font-mono text-emerald" : "font-mono text-crimson"}>
-                    {pos ? "+" : ""}
-                    {mv.delta_qty} {mat?.unit ?? ""}
-                  </span>
-                </div>
-              )
-            })}
+        <TabsContent value="movements" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SectionHeader title="Log Movimenti Stock" description="Tutte le entrate fornitore, scarichi BOM ordini e rettifiche manuali" />
+            {movements.length > 0 && (
+              <Button variant="outline" size="sm" onClick={exportMovementsCsv}>
+                <Download className="size-3.5" /> Esporta CSV
+              </Button>
+            )}
           </div>
-        </details>
-      )}
+          {movements.length === 0 ? (
+            <EmptyState icon={History} title="Nessun movimento registrato" description="Ogni rettifica rapida, carico da spedizione o scarico BOM comparirà qui." />
+          ) : (
+            <div className="ra-table-wrap" role="region" aria-label="Storico movimenti stock">
+              <table className="ra-table">
+                <thead>
+                  <tr>
+                    <th>Data</th>
+                    <th>Materiale</th>
+                    <th>Motivo</th>
+                    <th>Note</th>
+                    <th>Delta</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {movements.map((mv) => {
+                    const mat = materials.find((m) => m.id === mv.material_id)
+                    const pos = mv.delta_qty > 0
+                    return (
+                      <tr key={mv.id}>
+                        <td data-label="Data" className="text-xs text-muted-foreground">{formatDateTime(mv.created_at)}</td>
+                        <td data-label="Materiale" className="font-medium">{mat?.name ?? "Materiale"}</td>
+                        <td data-label="Motivo"><Badge variant="outline">{mv.reason}</Badge></td>
+                        <td data-label="Note" className="text-xs text-muted-foreground">{mv.notes || "—"}</td>
+                        <td data-label="Delta" className={`font-mono font-bold tabular-nums ${pos ? "text-emerald" : "text-crimson"}`}>
+                          {pos ? "+" : ""}{mv.delta_qty} {mat?.unit ?? ""}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </TabsContent>
+      </Tabs>
 
       {(matDialog || editMat) && (
         <MaterialModal

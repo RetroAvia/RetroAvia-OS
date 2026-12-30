@@ -1,7 +1,7 @@
 "use client"
 
 import { useQueryClient } from "@tanstack/react-query"
-import { ArrowDownRight, ArrowUpRight, BarChart3, Download, Pencil, PiggyBank, Plus, Scale, Search, Trash2, TrendingUp, Wallet } from "lucide-react"
+import { ArrowDownRight, ArrowUpRight, BarChart3, Calculator, Download, Pencil, PiggyBank, Plus, Scale, Search, Trash2, TrendingUp, Wallet, Zap } from "lucide-react"
 import dynamic from "next/dynamic"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
+import { computeZeroPivaHeadroom } from "@/features/automation/engine/autopilot-engine"
 import { computeComplianceStatus } from "@/features/finance/engine/compliance"
 import { buildBudgetAdvice, computeFinanceSummary } from "@/features/finance/engine/finance"
 import { buildSupplierReorderCart } from "@/features/inventory/engine/bom"
@@ -29,6 +30,7 @@ import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
 import {
   useRosMaterials,
   useRosOrders,
+  useRosProducts,
   useRosSettings,
   useRosSuppliers,
   useRosTransactions,
@@ -61,6 +63,7 @@ export function FinanceView() {
   const settingsQuery = useRosSettings()
   const txQuery = useRosTransactions()
   const ordersQuery = useRosOrders()
+  const productsQuery = useRosProducts()
   const materialsQuery = useRosMaterials()
   const suppliersQuery = useRosSuppliers()
 
@@ -70,6 +73,8 @@ export function FinanceView() {
   const [filterCat, setFilterCat] = useState<"all" | TransactionCategory>("all")
   const [txSearch, setTxSearch] = useState("")
   const [showAllTx, setShowAllTx] = useState(false)
+  const [canSpendInput, setCanSpendInput] = useState("25,00")
+  const [quickBusy, setQuickBusy] = useState<string | null>(null)
   const currentYear = new Date().getFullYear()
   const [complianceYear, setComplianceYear] = useState(currentYear)
 
@@ -104,11 +109,55 @@ export function FinanceView() {
     () => computeComplianceStatus(orders, channels, settings, complianceYear),
     [orders, channels, settings, complianceYear],
   )
+  const headroom = useMemo(
+    () => computeZeroPivaHeadroom(compliance, productsQuery.data ?? []),
+    [compliance, productsQuery.data],
+  )
   const reorderTotal = useMemo(
     () => buildSupplierReorderCart(materialsQuery.data ?? [], suppliersQuery.data ?? []).reduce((a, g) => a + g.estimatedTotalCents, 0),
     [materialsQuery.data, suppliersQuery.data],
   )
   const advice = useMemo(() => buildBudgetAdvice(summary, reorderTotal), [summary, reorderTotal])
+
+  const QUICK_EXPENSE_PRESETS: Array<{ label: string; category: TransactionCategory; cents: number; desc: string }> = [
+    { label: "Spedizione Poste 5,90 €", category: "shipping", cents: 590, desc: "Spedizione Poste Italiane" },
+    { label: "Filamento PLA 1kg 19,90 €", category: "materials", cents: 1990, desc: "Bobina PLA Bambu Lab 1kg" },
+    { label: "Casio F-91W Base 12,00 €", category: "materials", cents: 1200, desc: "Orologio Casio F-91W base" },
+    { label: "Imballi Spedizione 15,00 €", category: "packaging", cents: 1500, desc: "Scatole e pluriball spedizione" },
+  ]
+
+  const addQuickExpense = async (preset: (typeof QUICK_EXPENSE_PRESETS)[number]) => {
+    setQuickBusy(preset.label)
+    try {
+      const supabase = createClient()
+      const { data, error } = await supabase
+        .from("ros_transactions")
+        .insert({
+          type: "expense",
+          category: preset.category,
+          amount_cents: preset.cents,
+          channel: "other",
+          occurred_on: todayIso(),
+          description: preset.desc,
+          notes: "Preset spesa rapida 1-clic",
+        })
+        .select("id")
+        .single()
+      if (error || !data) throw new Error(error?.message ?? "Errore")
+      const act = await logActivity({
+        entityType: "ros_transactions",
+        entityId: data.id,
+        action: "create",
+        summary: `Spesa rapida: ${preset.desc} (${formatEur(preset.cents)})`,
+      })
+      notifyWithUndo(`Registrata spesa: ${preset.desc}`, act)
+      void queryClient.invalidateQueries({ queryKey: ["ros", "transactions"] })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Errore registrazione spesa")
+    } finally {
+      setQuickBusy(null)
+    }
+  }
 
   const filteredTx = useMemo(() => {
     const q = txSearch.trim().toLowerCase()
@@ -255,6 +304,27 @@ export function FinanceView() {
             ))}
           </div>
         )}
+
+        <div className="surface-inset space-y-2 rounded-xl p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-gold">
+              Capienza residua sicura ({compliance.year})
+            </span>
+            <span className="font-mono font-bold text-emerald tabular-nums">
+              {formatEur(headroom.remainingAnnualCents)} disponibili prima della soglia
+            </span>
+          </div>
+          {headroom.annualUnitsByProduct.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {headroom.annualUnitsByProduct.map((u) => (
+                <Badge key={u.name} variant="outline" className="text-[11px] tabular-nums">
+                  circa <strong className="mx-1 text-gold">{u.units}×</strong> {u.name}
+                </Badge>
+              ))}
+            </div>
+          )}
+        </div>
+
         <p className="text-[11px] text-muted-foreground">
           Promemoria informativo (non consulenza fiscale): per la legge conta anche la continuità/non-abitualità e l&apos;assenza di pubblicità a pagamento.
         </p>
@@ -276,17 +346,55 @@ export function FinanceView() {
             <h2 className="font-display text-base font-semibold">I 3 Salvadanai</h2>
             <InfoTip term="salvadanai" />
           </div>
+          <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-secondary">
+            {summary.jars.map((jar) => (
+              <div
+                key={jar.id}
+                className={jar.id === "stock" ? "bg-cyan" : jar.id === "growth" ? "bg-gold" : "bg-emerald"}
+                style={{ width: `${jar.pct}%` }}
+                title={`${jar.label}: ${jar.pct}%`}
+              />
+            ))}
+          </div>
           <div className="space-y-3">
             {summary.jars.map((jar) => (
               <div key={jar.id} className="surface-inset rounded-xl p-3">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium">{jar.label}</span>
-                  <Badge variant="gold">{jar.pct}%</Badge>
+                  <Badge variant={jar.id === "stock" ? "cyan" : jar.id === "growth" ? "gold" : "emerald"}>{jar.pct}%</Badge>
                 </div>
                 <p className="mt-1 font-display text-lg font-bold tabular-nums">{formatEur(jar.amountCents)}</p>
                 <p className="text-[11px] text-muted-foreground">{jar.description}</p>
               </div>
             ))}
+          </div>
+          <div className="surface-inset space-y-2 rounded-xl p-3 text-xs">
+            <div className="flex items-center gap-1.5 font-medium text-foreground">
+              <Calculator className="size-3.5 text-cyan" /> Posso spendere questa cifra?
+            </div>
+            <div className="flex items-center gap-2">
+              <Input
+                value={canSpendInput}
+                onChange={(e) => setCanSpendInput(e.target.value)}
+                inputMode="decimal"
+                className="h-8 font-mono text-xs"
+                aria-label="Importo test spesa in euro"
+              />
+              {(() => {
+                const testCents = parseEurToCents(canSpendInput)
+                const stockJarCents = summary.jars.find((j) => j.id === "stock")?.amountCents ?? 0
+                const okJar = testCents <= stockJarCents
+                const okCash = testCents <= summary.currentCashCents
+                return (
+                  <Badge variant={okJar ? "emerald" : okCash ? "warn" : "crimson"} className="shrink-0">
+                    {okJar ? "Coperto" : okCash ? "Usa cassa" : "Oltre cassa"}
+                  </Badge>
+                )
+              })()}
+            </div>
+            <p className="text-[10px] text-muted-foreground tabular-nums">
+              Resto in cassa dopo spesa: {formatEur(summary.currentCashCents - parseEurToCents(canSpendInput))}
+            </p>
           </div>
           <div className="space-y-1.5 border-t border-border/60 pt-3">
             {advice.map((tip, i) => (
@@ -374,6 +482,24 @@ export function FinanceView() {
               </Button>
             ))}
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+            <Zap className="size-3 text-gold" /> Spese 1-clic:
+          </span>
+          {QUICK_EXPENSE_PRESETS.map((preset) => (
+            <Button
+              key={preset.label}
+              variant="secondary"
+              size="sm"
+              className="h-7 rounded-full px-2.5 text-[11px]"
+              disabled={quickBusy === preset.label}
+              onClick={() => void addQuickExpense(preset)}
+            >
+              + {preset.label}
+            </Button>
+          ))}
         </div>
 
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">

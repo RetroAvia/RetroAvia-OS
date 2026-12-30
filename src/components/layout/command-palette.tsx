@@ -5,9 +5,11 @@ import { useQueryClient } from "@tanstack/react-query"
 import {
   Bot,
   Boxes,
+  Calculator,
   Clapperboard,
   CornerDownLeft,
   KanbanSquare,
+  Keyboard,
   Layers,
   Lightbulb,
   Moon,
@@ -20,6 +22,7 @@ import {
   Undo2,
   Users,
   Wallet,
+  Zap,
   type LucideIcon,
 } from "lucide-react"
 import { useTheme } from "next-themes"
@@ -34,6 +37,7 @@ import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { ALL_NAV_ITEMS } from "@/config/nav"
+import { evaluateSpotlightMath } from "@/features/automation/engine/autopilot-engine"
 import { computeProductUnitCost } from "@/features/inventory/engine/bom"
 import { logActivity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
@@ -77,6 +81,8 @@ export function CommandPalette() {
   const { resolvedTheme, setTheme } = useTheme()
   const open = useUiStore((s) => s.commandPaletteOpen)
   const setOpen = useUiStore((s) => s.setCommandPaletteOpen)
+  const setAutopilotDrawerOpen = useUiStore((s) => s.setAutopilotDrawerOpen)
+  const setShortcutsOpen = useUiStore((s) => s.setShortcutsOpen)
   const quickAction = useUiStore((s) => s.quickAction)
   const openQuickAction = useUiStore((s) => s.openQuickAction)
   const closeQuickAction = useUiStore((s) => s.closeQuickAction)
@@ -209,6 +215,30 @@ export function CommandPalette() {
       { id: "qa-hook", label: "Salva Hook Vincente (0–3s)", hint: "Aggiunge alla libreria hook", group: "Azioni Rapide", icon: Lightbulb, keywords: "hook apertura script", run: () => openQuickAction("hook") },
       { id: "qa-shipment", label: "Nuovo Tracking Spedizione", hint: "In uscita o in arrivo da fornitore", group: "Azioni Rapide", icon: Truck, keywords: "pacco corriere spedizione tracking", run: () => openQuickAction("shipment") },
       { id: "qa-gemini", label: "Smart Prompt Gemini Pro", hint: "Copia snapshot dati reali per Gemini Pro", group: "Azioni Rapide", icon: Sparkles, keywords: "ai gemini pro prompt snapshot", run: go("/ai-studio") },
+      {
+        id: "qa-autopilot",
+        label: "Apri Centro Autopilot (Alt+A)",
+        hint: "Salute operativa, timer banco e automazioni 1-clic",
+        group: "Azioni Rapide",
+        icon: Zap,
+        keywords: "autopilot automazioni timer salute",
+        run: () => {
+          setOpen(false)
+          setAutopilotDrawerOpen(true)
+        },
+      },
+      {
+        id: "qa-shortcuts",
+        label: "Mostra Scorciatoie Tastiera (?)",
+        hint: "Navigazione rapida G + lettera",
+        group: "Sistema",
+        icon: Keyboard,
+        keywords: "tastiera shortcuts scorciatoie comandi",
+        run: () => {
+          setOpen(false)
+          setShortcutsOpen(true)
+        },
+      },
       ...ALL_NAV_ITEMS.map((item) => ({
         id: `nav-${item.href}`,
         label: item.label,
@@ -246,14 +276,32 @@ export function CommandPalette() {
       },
       { id: "sys-ai", label: "Apri AI Studio", group: "Sistema", icon: Bot, run: go("/ai-studio") },
     ]
-  }, [lastUndo, openQuickAction, resolvedTheme, router, runLastUndo, setOpen, setTheme])
+  }, [lastUndo, openQuickAction, resolvedTheme, router, runLastUndo, setAutopilotDrawerOpen, setOpen, setShortcutsOpen, setTheme])
+
+  const mathResult = useMemo(() => evaluateSpotlightMath(query), [query])
 
   const filtered = useMemo(() => {
     const q = norm(query.trim())
+    const mathItem: CommandItem[] = mathResult
+      ? [
+          {
+            id: "live-math",
+            label: `= ${mathResult.formattedEur}`,
+            hint: `Calcolo rapido: ${mathResult.expression} (Invio per copiare)`,
+            group: "Azioni Rapide",
+            icon: Calculator,
+            run: () => {
+              void navigator.clipboard.writeText(mathResult.formattedEur)
+              toast.success(`Copiato: ${mathResult.formattedEur}`)
+              setOpen(false)
+            },
+          },
+        ]
+      : []
     if (!q) return staticCommands
     const matchingStatic = staticCommands.filter((c) => norm(`${c.label} ${c.hint ?? ""} ${c.keywords ?? ""}`).includes(q))
-    return [...liveMatches, ...matchingStatic]
-  }, [staticCommands, liveMatches, query])
+    return [...mathItem, ...liveMatches, ...matchingStatic]
+  }, [staticCommands, liveMatches, mathResult, query, setOpen])
 
   const safeIndex = Math.min(index, Math.max(0, filtered.length - 1))
 

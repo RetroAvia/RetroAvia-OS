@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  MessageSquare,
   PackageCheck,
   Pencil,
   Plus,
@@ -14,6 +15,7 @@ import {
   Trash2,
   Truck,
 } from "lucide-react"
+import dynamic from "next/dynamic"
 import { useRouter } from "next/navigation"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
@@ -32,15 +34,42 @@ import { Label } from "@/components/ui/label"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
+import { buildCustomerTrackingMessage } from "@/features/automation/engine/autopilot-engine"
 import { logActivity, softDeleteEntity } from "@/features/safety/api/safety-api"
 import { useUndoToast } from "@/features/safety/hooks/use-undo-action"
 import { detectCarrier, isShipmentDelayed } from "@/features/shipments/engine/carriers"
 import { invalidateRosKeys, ROS_KEYS } from "@/lib/data/invalidate"
-import { useRosOrders, useRosShipments, useRosSuppliers } from "@/lib/data/workspace-queries"
+import {
+  useRosCustomers,
+  useRosMaterials,
+  useRosOrderItems,
+  useRosOrders,
+  useRosShipments,
+  useRosSuppliers,
+} from "@/lib/data/workspace-queries"
 import { formatDate } from "@/lib/format"
 import { createClient } from "@/lib/supabase/client"
 import { safeExternalUrl } from "@/lib/utils"
 import type { RosShipment, ShipmentDirection, ShipmentStatus } from "@/types/domain"
+
+const InboundRestockModal = dynamic(
+  () => import("@/features/shipments/components/inbound-restock-modal").then((m) => m.InboundRestockModal),
+  { ssr: false },
+)
+
+const PROGRESS_STEPS: Array<{ key: ShipmentStatus; label: string }> = [
+  { key: "label_created", label: "Etichetta" },
+  { key: "in_transit", label: "Viaggio" },
+  { key: "out_for_delivery", label: "Consegna" },
+  { key: "delivered", label: "Arrivato" },
+]
+
+function stepIndexForStatus(status: string): number {
+  if (status === "delivered") return 3
+  if (status === "out_for_delivery") return 2
+  if (status === "in_transit" || status === "exception") return 1
+  return 0
+}
 
 const STATUS_LABELS: Record<ShipmentStatus, string> = {
   label_created: "Etichetta creata",
@@ -56,17 +85,41 @@ export function ShipmentsView() {
   const { notifyWithUndo } = useUndoToast()
   const shipmentsQuery = useRosShipments()
   const ordersQuery = useRosOrders()
+  const orderItemsQuery = useRosOrderItems()
+  const customersQuery = useRosCustomers()
   const suppliersQuery = useRosSuppliers()
+  const materialsQuery = useRosMaterials()
 
   const shipments = shipmentsQuery.data ?? []
   const orders = ordersQuery.data ?? []
+  const orderItems = orderItemsQuery.data ?? []
+  const customers = customersQuery.data ?? []
   const suppliers = suppliersQuery.data ?? []
+  const materials = materialsQuery.data ?? []
   const [open, setOpen] = useState(false)
   const [editShipment, setEditShipment] = useState<RosShipment | null>(null)
+  const [restockShipment, setRestockShipment] = useState<RosShipment | null>(null)
   const [search, setSearch] = useState("")
 
   const orderMap = useMemo(() => new Map(orders.map((o) => [o.id, o])), [orders])
+  const customerMap = useMemo(() => new Map(customers.map((c) => [c.id, c])), [customers])
   const supplierMap = useMemo(() => new Map(suppliers.map((s) => [s.id, s])), [suppliers])
+
+  const copyTrackingDm = async (s: RosShipment) => {
+    const linkedOrder = s.order_id ? orderMap.get(s.order_id) : undefined
+    const customer = linkedOrder?.customer_id ? customerMap.get(linkedOrder.customer_id) : undefined
+    const firstItem = linkedOrder ? orderItems.find((i) => i.order_id === linkedOrder.id) : undefined
+    const msg = buildCustomerTrackingMessage({
+      customerName: customer?.name ?? "",
+      orderCode: linkedOrder?.order_code,
+      productName: firstItem?.product_name_snapshot ?? s.label,
+      carrier: s.carrier,
+      trackingCode: s.tracking_code,
+      trackingUrl: safeExternalUrl(s.tracking_url) ?? undefined,
+    })
+    await navigator.clipboard.writeText(msg)
+    toast.success("DM tracking pronto copiato negli appunti!")
+  }
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -165,64 +218,107 @@ export function ShipmentsView() {
           const url = safeExternalUrl(s.tracking_url)
           const linkedOrder = s.order_id ? orderMap.get(s.order_id) : undefined
           const linkedSupplier = s.supplier_id ? supplierMap.get(s.supplier_id) : undefined
+          const activeStep = stepIndexForStatus(s.status)
+          const transitDays =
+            s.shipped_at && s.status !== "delivered"
+              ? Math.max(0, Math.floor((Date.now() - new Date(s.shipped_at).getTime()) / 86_400_000))
+              : null
           return (
-            <GlassCard key={s.id} className={`flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between ${delayed ? "border-crimson/40" : ""}`}>
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="font-medium">{s.label}</p>
-                  <Badge variant={s.status === "delivered" ? "emerald" : delayed ? "crimson" : "gold"}>
-                    {STATUS_LABELS[s.status as ShipmentStatus] ?? s.status}
-                  </Badge>
-                  <Badge variant="outline">{s.carrier}</Badge>
-                  {linkedOrder && <Badge variant="cyan">{linkedOrder.order_code}</Badge>}
-                  {linkedSupplier && <Badge variant="secondary">{linkedSupplier.name}</Badge>}
-                  {delayed && (
-                    <Badge variant="crimson">
-                      <AlertTriangle className="size-3" /> In ritardo
+            <GlassCard key={s.id} className={`space-y-3 p-4 ${delayed ? "border-crimson/40" : ""}`}>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-medium">{s.label}</p>
+                    <Badge variant={s.status === "delivered" ? "emerald" : delayed ? "crimson" : "gold"}>
+                      {STATUS_LABELS[s.status as ShipmentStatus] ?? s.status}
                     </Badge>
-                  )}
+                    <Badge variant="outline">{s.carrier}</Badge>
+                    {linkedOrder && <Badge variant="cyan">{linkedOrder.order_code}</Badge>}
+                    {linkedSupplier && <Badge variant="secondary">{linkedSupplier.name}</Badge>}
+                    {transitDays !== null && (
+                      <Badge variant={transitDays >= 4 ? "crimson" : "outline"} className="font-mono text-[10px]">
+                        {transitDays}g in transito
+                      </Badge>
+                    )}
+                    {delayed && (
+                      <Badge variant="crimson">
+                        <AlertTriangle className="size-3" /> In ritardo
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground">
+                    <span>{s.tracking_code || "Nessun codice inserito"}</span>
+                    {s.tracking_code && (
+                      <button
+                        type="button"
+                        onClick={() => void copyTracking(s.tracking_code)}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-gold transition-colors hover:bg-gold/15"
+                        title="Copia codice tracking"
+                      >
+                        <Copy className="size-3" /> Copia
+                      </button>
+                    )}
+                    {s.expected_at && <span>· Previsto: {formatDate(s.expected_at)}</span>}
+                  </div>
+                  {s.notes && <p className="text-xs text-muted-foreground/90">{s.notes}</p>}
                 </div>
-                <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground">
-                  <span>{s.tracking_code || "Nessun codice inserito"}</span>
-                  {s.tracking_code && (
-                    <button
-                      type="button"
-                      onClick={() => void copyTracking(s.tracking_code)}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-gold transition-colors hover:bg-gold/15"
-                      title="Copia codice tracking"
+                <div className="flex flex-wrap items-center gap-2">
+                  {s.direction === "outbound" && s.tracking_code && (
+                    <Button variant="secondary" size="sm" onClick={() => void copyTrackingDm(s)} title="Copia DM pronto con link tracking">
+                      <MessageSquare className="size-3.5 text-cyan" /> DM Tracking
+                    </Button>
+                  )}
+                  {url && (
+                    <Button asChild variant="outline" size="sm">
+                      <a href={url} target="_blank" rel="noopener noreferrer">
+                        <ExternalLink className="size-3.5" /> Segui pacco
+                      </a>
+                    </Button>
+                  )}
+                  {s.status !== "in_transit" && s.status !== "delivered" && (
+                    <Button variant="secondary" size="sm" onClick={() => updateStatus(s, "in_transit")}>
+                      In viaggio
+                    </Button>
+                  )}
+                  {s.status !== "delivered" && (
+                    <Button
+                      variant="brand"
+                      size="sm"
+                      onClick={() =>
+                        s.direction === "inbound" ? setRestockShipment(s) : updateStatus(s, "delivered")
+                      }
                     >
-                      <Copy className="size-3" /> Copia
-                    </button>
+                      <PackageCheck className="size-3.5" />
+                      {s.direction === "inbound" ? "Ricevi & Carica" : "Consegnato"}
+                    </Button>
                   )}
-                  {s.expected_at && <span>· Previsto: {formatDate(s.expected_at)}</span>}
+                  {s.status === "delivered" && <CheckCircle2 className="size-4 text-emerald" />}
+                  <Button variant="ghost" size="icon-sm" onClick={() => setEditShipment(s)} title="Modifica pacco">
+                    <Pencil className="size-3.5" />
+                  </Button>
+                  <Button variant="ghost" size="icon-sm" onClick={() => remove(s)} title="Sposta nel cestino">
+                    <Trash2 className="size-3.5 text-crimson" />
+                  </Button>
                 </div>
-                {s.notes && <p className="text-xs text-muted-foreground/90">{s.notes}</p>}
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {url && (
-                  <Button asChild variant="outline" size="sm">
-                    <a href={url} target="_blank" rel="noopener noreferrer">
-                      <ExternalLink className="size-3.5" /> Segui pacco
-                    </a>
-                  </Button>
-                )}
-                {s.status !== "in_transit" && s.status !== "delivered" && (
-                  <Button variant="secondary" size="sm" onClick={() => updateStatus(s, "in_transit")}>
-                    In viaggio
-                  </Button>
-                )}
-                {s.status !== "delivered" && (
-                  <Button variant="brand" size="sm" onClick={() => updateStatus(s, "delivered")}>
-                    <PackageCheck className="size-3.5" /> Consegnato
-                  </Button>
-                )}
-                {s.status === "delivered" && <CheckCircle2 className="size-4 text-emerald" />}
-                <Button variant="ghost" size="icon-sm" onClick={() => setEditShipment(s)} title="Modifica pacco">
-                  <Pencil className="size-3.5" />
-                </Button>
-                <Button variant="ghost" size="icon-sm" onClick={() => remove(s)} title="Sposta nel cestino">
-                  <Trash2 className="size-3.5 text-crimson" />
-                </Button>
+
+              {/* Progress stepper 4 fasi */}
+              <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+                {PROGRESS_STEPS.map((st, idx) => {
+                  const done = idx <= activeStep
+                  return (
+                    <div key={st.key} className="space-y-1">
+                      <div
+                        className={`h-1 rounded-full transition-colors ${
+                          done ? (delayed && idx === activeStep ? "bg-crimson" : s.status === "delivered" ? "bg-emerald" : "brand-gradient") : "bg-secondary"
+                        }`}
+                      />
+                      <p className={`font-mono text-[9px] uppercase tracking-wider ${done ? "text-foreground/90" : "text-muted-foreground/60"}`}>
+                        {st.label}
+                      </p>
+                    </div>
+                  )
+                })}
               </div>
             </GlassCard>
           )
@@ -290,6 +386,18 @@ export function ShipmentsView() {
           void queryClient.invalidateQueries({ queryKey: ["ros", "shipments"] })
         }}
       />
+
+      {restockShipment && (
+        <InboundRestockModal
+          shipment={restockShipment}
+          materials={materials}
+          onClose={() => setRestockShipment(null)}
+          onCompleted={(msg, act) => {
+            notifyWithUndo(msg, act)
+            invalidateRosKeys(queryClient, [...ROS_KEYS.shipments, ...ROS_KEYS.inventory])
+          }}
+        />
+      )}
     </div>
   )
 }
